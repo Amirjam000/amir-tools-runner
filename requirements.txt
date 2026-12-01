@@ -12,3 +12,4 @@ arabic-reshaper>=3.0.0
 python-bidi>=0.4.2
 pypdf>=4.0.0
 gradio_client>=1.3.0
+pyte>=0.8.1
