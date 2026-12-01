@@ -9,6 +9,16 @@ echo "============================================================"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y curl git unzip build-essential pkg-config libssl-dev ffmpeg python3 python3-pip python3-venv ca-certificates
+# v4: PDF tools (pdftotext/pdftoppm, Ghostscript, qpdf), Persian fonts, fontconfig, headless keyring for Antigravity CLI OAuth
+apt-get install -y poppler-utils ghostscript qpdf fontconfig fonts-noto-core fonts-dejavu-core dbus gnome-keyring libsecret-1-0 || true
+apt-get install -y fonts-vazirmatn || true
+if ! fc-list 2>/dev/null | grep -qi vazirmatn; then
+    mkdir -p /usr/local/share/fonts/vazirmatn
+    for w in Regular Bold; do
+        curl -fsSL "https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/fonts/ttf/Vazirmatn-$w.ttf" -o "/usr/local/share/fonts/vazirmatn/Vazirmatn-$w.ttf" || true
+    done
+    fc-cache -f /usr/local/share/fonts >/dev/null 2>&1 || true
+fi
 
 # 1. Install / Update latest yt-dlp binary & Deno JS runtime (required for YouTube EJS)
 echo "📥 [1/5] Installing latest yt-dlp & Deno JS runtime..."
