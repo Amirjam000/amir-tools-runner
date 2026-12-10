@@ -6,7 +6,7 @@ Runs on GitHub Actions Ubuntu Runner.
 import os
 import requests
 
-BOT_TOKEN = "8496115477:AAEKo8aKq5NVW2xC6aA7V5Q7HE6jE2fHPis"
+BOT_TOKEN = "8496115477:AAHV2U99ZXBLINa6YCGCwiiR3jUhcj8p97Y"
 OWNER_ID = 7243980602
 
 # Construct tokens without triggering git push protection regexes
