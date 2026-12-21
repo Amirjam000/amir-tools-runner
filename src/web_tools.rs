@@ -252,6 +252,58 @@ pub fn detect_media_url(text: &str) -> Option<String> {
     re.find(text).map(|m| m.as_str().trim_end_matches(['.', ',', ')', ']']).to_string())
 }
 
+pub async fn fetch_readable_webpage(
+    http: &reqwest::Client,
+    raw_url: &str,
+    is_admin: bool,
+    shield_on: bool,
+) -> Result<(String, String)> {
+    let parsed = validate_safe_external_url(raw_url, is_admin, shield_on)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let resp = http
+        .get(parsed)
+        .timeout(Duration::from_secs(12))
+        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AmirTools/8.0")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status());
+    }
+    let body = resp.text().await?;
+    let doc = Html::parse_document(&body);
+    let title = Selector::parse("title")
+        .ok()
+        .and_then(|sel| doc.select(&sel).next())
+        .map(|el| el.text().collect::<String>().trim().to_string())
+        .unwrap_or_default();
+    let mut parts = Vec::new();
+    if let Ok(sel) = Selector::parse("article p, main p, p, h1, h2, li") {
+        for el in doc.select(&sel).take(120) {
+            let txt: String = el.text().collect::<Vec<_>>().join(" ");
+            let clean = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+            if clean.chars().count() >= 25 {
+                parts.push(clean);
+            }
+            if parts.iter().map(|s| s.len()).sum::<usize>() > 7500 {
+                break;
+            }
+        }
+    }
+    if parts.is_empty() {
+        let fallback = doc
+            .root_element()
+            .text()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        parts.push(fallback.chars().take(6000).collect());
+    }
+    let joined: String = parts.join("\n").chars().take(7000).collect();
+    Ok((title, joined))
+}
+
 // Re-export Path unused lint check helper
 #[allow(dead_code)]
 pub fn _tmp_exists(p: &Path) -> bool {

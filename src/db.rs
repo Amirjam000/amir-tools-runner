@@ -373,6 +373,18 @@ impl Store {
                 seen REAL DEFAULT 0,
                 uses INTEGER DEFAULT 0,
                 PRIMARY KEY (uid, bot)
+            );
+            CREATE TABLE IF NOT EXISTS user_persona (
+                user_id INTEGER PRIMARY KEY,
+                mode TEXT DEFAULT 'default',
+                updated_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS user_routines (
+                user_id INTEGER,
+                name TEXT,
+                prompt TEXT,
+                created_at REAL DEFAULT 0,
+                PRIMARY KEY (user_id, name)
             );",
         )?;
         Ok(())
@@ -817,6 +829,148 @@ impl Store {
         }
     }
 
+    pub fn get_user_persona(&self, uid: i64) -> String {
+        if uid <= 0 {
+            return "default".to_string();
+        }
+        if let Ok(c) = self.conn.lock() {
+            if let Ok(Some(mode)) = c
+                .query_row("SELECT mode FROM user_persona WHERE user_id=?1", params![uid], |r| r.get::<_, String>(0))
+                .optional()
+            {
+                if !mode.trim().is_empty() {
+                    return mode;
+                }
+            }
+        }
+        "default".to_string()
+    }
+
+    pub fn set_user_persona(&self, uid: i64, mode: &str) {
+        if uid <= 0 {
+            return;
+        }
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute(
+                "INSERT OR REPLACE INTO user_persona (user_id, mode, updated_at) VALUES (?1, ?2, ?3)",
+                params![uid, mode, now_ts() as f64],
+            );
+        }
+    }
+
+    pub fn add_user_memory_fact(&self, uid: i64, fact: &str) -> bool {
+        let clean: String = fact.trim().chars().take(280).collect();
+        if uid <= 0 || clean.chars().count() < 3 {
+            return false;
+        }
+        let Ok(c) = self.conn.lock() else { return false };
+        let low = clean.to_lowercase();
+        let existing: Vec<String> = c
+            .prepare("SELECT key_fact FROM ai_permanent_memory WHERE scope IN ('user','pv','group_user') AND user_id=?1")
+            .ok()
+            .and_then(|mut s| {
+                s.query_map(params![uid], |r| r.get::<_, String>(0))
+                    .ok()
+                    .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default();
+        if existing.iter().any(|e| e.trim().to_lowercase() == low) {
+            return false;
+        }
+        let _ = c.execute(
+            "INSERT INTO ai_permanent_memory (scope, chat_id, user_id, key_fact, created_at) VALUES ('user', 0, ?1, ?2, ?3)",
+            params![uid, clean, now_ts() as f64],
+        );
+        let _ = c.execute(
+            "DELETE FROM ai_permanent_memory WHERE id NOT IN (SELECT id FROM ai_permanent_memory WHERE scope IN ('user','pv','group_user') AND user_id=?1 ORDER BY id DESC LIMIT 30) AND scope IN ('user','pv','group_user') AND user_id=?1",
+            params![uid],
+        );
+        true
+    }
+
+    pub fn list_user_memory_facts(&self, uid: i64) -> Vec<(i64, String)> {
+        if uid <= 0 {
+            return Vec::new();
+        }
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let Ok(mut stmt) = c.prepare(
+            "SELECT id, key_fact FROM ai_permanent_memory WHERE scope IN ('user','pv','group_user') AND user_id=?1 ORDER BY id ASC LIMIT 30",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![uid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn delete_user_memory_fact_by_index(&self, uid: i64, one_based_idx: usize) -> bool {
+        if one_based_idx == 0 {
+            return false;
+        }
+        let facts = self.list_user_memory_facts(uid);
+        let Some((id, _)) = facts.get(one_based_idx - 1) else {
+            return false;
+        };
+        if let Ok(c) = self.conn.lock() {
+            return c
+                .execute("DELETE FROM ai_permanent_memory WHERE id=?1 AND user_id=?2", params![id, uid])
+                .unwrap_or(0)
+                > 0;
+        }
+        false
+    }
+
+    pub fn save_user_routine(&self, uid: i64, name: &str, prompt: &str) -> bool {
+        let nm: String = name.trim().to_lowercase().chars().take(24).collect();
+        let pr: String = prompt.trim().chars().take(1000).collect();
+        if uid <= 0 || nm.chars().count() < 2 || pr.chars().count() < 4 {
+            return false;
+        }
+        if let Ok(c) = self.conn.lock() {
+            return c
+                .execute(
+                    "INSERT OR REPLACE INTO user_routines (user_id, name, prompt, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![uid, nm, pr, now_ts() as f64],
+                )
+                .is_ok();
+        }
+        false
+    }
+
+    pub fn get_user_routine(&self, uid: i64, name: &str) -> Option<String> {
+        let nm = name.trim().to_lowercase();
+        let c = self.conn.lock().ok()?;
+        c.query_row(
+            "SELECT prompt FROM user_routines WHERE user_id=?1 AND lower(name)=?2",
+            params![uid, nm],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn list_user_routines(&self, uid: i64) -> Vec<String> {
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let Ok(mut stmt) = c.prepare("SELECT name FROM user_routines WHERE user_id=?1 ORDER BY name LIMIT 10") else {
+            return Vec::new();
+        };
+        stmt.query_map(params![uid], |r| r.get::<_, String>(0))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn delete_user_routine(&self, uid: i64, name: &str) -> bool {
+        let nm = name.trim().to_lowercase();
+        if let Ok(c) = self.conn.lock() {
+            return c
+                .execute("DELETE FROM user_routines WHERE user_id=?1 AND lower(name)=?2", params![uid, nm])
+                .unwrap_or(0)
+                > 0;
+        }
+        false
+    }
+
     pub fn log_core_run(&self, uid: i64, question: &str, steps: i32, tools: &str, outcome: &str, elapsed: f64) {
         if let Ok(c) = self.conn.lock() {
             let _ = c.execute(
@@ -828,7 +982,7 @@ impl Store {
 
     pub fn core_stats_text(&self) -> String {
         let Ok(c) = self.conn.lock() else { return "خطا در خواندن آمار.".to_string() };
-        let Ok(mut stmt) = c.prepare("SELECT question, steps, tools, outcome, elapsed FROM core_log ORDER BY id DESC LIMIT 100") else {
+        let Ok(mut stmt) = c.prepare("SELECT question, steps, tools, outcome, elapsed FROM core_log ORDER BY id DESC LIMIT 150") else {
             return "هنوز اجرایی ثبت نشده است.".to_string();
         };
         let rows: Vec<(String, i32, String, String, f64)> = stmt
@@ -841,9 +995,17 @@ impl Store {
         let n = rows.len() as f64;
         let avg_t = rows.iter().map(|r| r.4).sum::<f64>() / n;
         let avg_s = rows.iter().map(|r| r.1 as f64).sum::<f64>() / n;
-        let mut out = format!("📊 آمار هسته ({} اجرا | میانگین {:.1} ثانیه | {:.1} گام):\n\n", rows.len(), avg_t, avg_s);
-        for (q, st, tl, oc, el) in rows.iter().take(10) {
-            out.push_str(&format!("• {} → {} گام ({}) | {} | {:.1}s\n", q.chars().take(45).collect::<String>(), st, if tl.is_empty() { "-" } else { tl }, oc, el));
+        let mut el: Vec<f64> = rows.iter().map(|r| r.4).collect();
+        el.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p50 = el[el.len() / 2];
+        let p90 = el[((el.len() * 9) / 10).min(el.len() - 1)];
+        let fp_cnt = rows.iter().filter(|r| r.3 == "fast_path").count();
+        let mut out = format!(
+            "📊 آمار هسته Core v3 ({} اجرا | میانگین {:.1}s | میانه {:.1}s | ۹۰٪ {:.1}s | {:.1} گام | مسیر فوق‌سریع: {}):\n\n",
+            rows.len(), avg_t, p50, p90, avg_s, fp_cnt
+        );
+        for (q, st, tl, oc, el_i) in rows.iter().take(10) {
+            out.push_str(&format!("• {} → {} گام ({}) | {} | {:.1}s\n", q.chars().take(45).collect::<String>(), st, if tl.is_empty() { "-" } else { tl }, oc, el_i));
         }
         out
     }
@@ -1280,5 +1442,28 @@ mod tests {
         assert!(s.is_ghost_banned(42, 7243980602));
         s.temp_ghost_cache.lock().unwrap().insert(42, now_ts() - 10);
         assert!(!s.is_ghost_banned(42, 7243980602));
+    }
+
+    #[test]
+    fn test_persona_memory_and_routines() {
+        let s = Store::open_memory().unwrap();
+        assert_eq!(s.get_user_persona(501), "default");
+        s.set_user_persona(501, "pro");
+        assert_eq!(s.get_user_persona(501), "pro");
+
+        assert!(s.add_user_memory_fact(501, "شهر من اصفهان است"));
+        assert!(!s.add_user_memory_fact(501, "شهر من اصفهان است")); // dedupe
+        assert!(s.add_user_memory_fact(501, "برنامه‌نویس Rust هستم"));
+        assert_eq!(s.list_user_memory_facts(501).len(), 2);
+        assert!(s.delete_user_memory_fact_by_index(501, 1));
+        assert_eq!(s.list_user_memory_facts(501).len(), 1);
+        s.reset_user_ai_memory(501);
+        assert!(s.list_user_memory_facts(501).is_empty());
+
+        assert!(s.save_user_routine(501, "ورزش", "برنامه تمرینی ۱۵ دقیقه‌ای بده"));
+        assert_eq!(s.get_user_routine(501, "ورزش").as_deref(), Some("برنامه تمرینی ۱۵ دقیقه‌ای بده"));
+        assert_eq!(s.list_user_routines(501), vec!["ورزش".to_string()]);
+        assert!(s.delete_user_routine(501, "ورزش"));
+        assert!(s.get_user_routine(501, "ورزش").is_none());
     }
 }

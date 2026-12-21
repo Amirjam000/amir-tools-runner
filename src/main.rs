@@ -1,7 +1,10 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.5.0 EDITION
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v8.0.0 EDITION (AGENT CORE v3)
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
+//! - Agent Core v3: adaptive fast-path, per-user AI personas (/persona), episodic memory (/memory),
+//!   deep multi-source research (/deep), instant URL/text summarizer (/tldr), one-tap routines (/routine),
+//!   per-tool circuit breaker + 20s TTL cache + self-verification critic gate + /corehealth telemetry
 //! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
 //! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
 //! - Cluster leader lease election, heartbeat & graceful SIGTERM release
@@ -10,7 +13,6 @@
 //! - Native MTProto (`grammers-client`) direct >50MB up to 2GB file uploads for both bots
 //! - Price Alerts, Dollar/Tether Spread & Gold 18K Bubble, Daily Digest,
 //!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
-//! - Multi-tier AI failover (x-goog-api-key Gemini, Pollinations JSON, strict agent parser)
 //! - Full Group Management v2 (caption-aware locks, warns, filters, purge)
 //! - Multiplayer/solo games, anonymous chat, feedbacks, inline mode, admin panel & `/sh`
 //! ============================================================================
@@ -68,6 +70,7 @@ fn now_secs() -> f64 {
 fn main_menu_kb(is_admin: bool) -> Keyboard {
     let mut rows = vec![
         vec![InlineBtn::cb("💹 بازار و قیمت‌ها", "cpri_board"), InlineBtn::cb("🫧 حباب طلا / اختلاف", "cpri_bubble")],
+        vec![InlineBtn::cb("⚡ روتین هوشمند", "ui_routine"), InlineBtn::cb("🎭 شخصیت دستیار", "ui_persona")],
         vec![InlineBtn::cb("🗞 خلاصه امروز", "ui_digest"), InlineBtn::cb("🌤 هواشناسی", "ui_weather")],
         vec![InlineBtn::cb("🎮 بازی‌ها", "ui_games"), InlineBtn::cb("📜 فال حافظ", "ui_fal")],
         vec![InlineBtn::cb("📩 پیام ناشناس", "ui_anon"), InlineBtn::cb("💡 راهنمای ابزارها", "ui_help")],
@@ -110,7 +113,7 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v7.5.0 starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
+        "🦀 Amir Tools Rust v8.0.0 (Core v3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
         if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
         cfg.db_path.display(),
         if cfg.mtproto_enabled { "ON" } else { "OFF" },
@@ -440,11 +443,69 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
         return;
     }
 
+    // Agent Core v3 interactive callbacks (persona, memory, routines)
+    if let Some(mode) = data.strip_prefix("c3p:") {
+        if let Some(norm) = ai::normalize_persona(mode) {
+            app.store.set_user_persona(uid, norm);
+            let ps = ai::persona_spec(norm);
+            app.tg.answer_cb(&cb.id, Some(&format!("✅ حالت {} فعال شد", ps.short)), false).await;
+            let _ = app.tg.edit_html(
+                chat_id,
+                msg_id,
+                &format!(
+                    "🎭 <b>شخصیت دستیار هوشمند (نسل ۳)</b>\n\n✅ حالت فعال شما: <b>{}</b>\n<i>{}</i>",
+                    ps.title,
+                    html_escape(ps.guide)
+                ),
+                Some(ai::build_persona_kb(norm)),
+            ).await;
+            return;
+        }
+    }
+    if let Some(act) = data.strip_prefix("c3m:") {
+        if act == "clear" {
+            let txt = ai::run_user_memory_action(&app.store, uid, "clear", "", 0);
+            app.tg.answer_cb(&cb.id, Some("🧹 حافظه پاک شد"), false).await;
+            let _ = app.tg.send_html(chat_id, &html_escape(&txt), Some(msg_id), None).await;
+            return;
+        } else if act == "persona" {
+            let cur = app.store.get_user_persona(uid);
+            let ps = ai::persona_spec(&cur);
+            app.tg.answer_cb(&cb.id, None, false).await;
+            let _ = app.tg.send_html(chat_id, &format!("🎭 حالت فعلی: <b>{}</b>", ps.title), Some(msg_id), Some(ai::build_persona_kb(&cur))).await;
+            return;
+        }
+    }
+    if let Some(preset) = data.strip_prefix("c3r:") {
+        app.tg.answer_cb(&cb.id, Some("⚡ در حال اجرای روتین..."), false).await;
+        let txt = ai::run_smart_routine(&app.tg.http, &app.cfg, &app.store, uid, preset).await;
+        let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), Some(ai::build_routine_kb(&app.store, uid))).await;
+        return;
+    }
+
     app.tg.answer_cb(&cb.id, None, false).await;
     match data.as_str() {
         "ui_main" => {
             let adm = app.store.is_admin_user(uid, app.cfg.owner_id);
-            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.5.0)</b>", Some(main_menu_kb(adm))).await;
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v8.0.0)</b>", Some(main_menu_kb(adm))).await;
+        }
+        "ui_persona" => {
+            let cur = app.store.get_user_persona(uid);
+            let ps = ai::persona_spec(&cur);
+            let _ = app.tg.send_html(
+                chat_id,
+                &format!("🎭 <b>شخصیت و لحن دستیار (نسل ۳)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>", ps.title, html_escape(ps.guide)),
+                Some(msg_id),
+                Some(ai::build_persona_kb(&cur)),
+            ).await;
+        }
+        "ui_routine" => {
+            let _ = app.tg.send_html(
+                chat_id,
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.0.0)</b>\n\nیکی را بزنید یا با <code>/routine save نام | دستور</code> روتین شخصی بسازید:",
+                Some(msg_id),
+                Some(ai::build_routine_kb(&app.store, uid)),
+            ).await;
         }
         "ui_digest" => {
             let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
@@ -474,24 +535,27 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
 }
 
 fn help_text() -> &'static str {
-    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.5.0)</b>\n\n\
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v8.0.0 — هسته نسل ۳)</b>\n\n\
+     🧠 <b>هسته هوشمند و نوآوری‌های v8.0.0:</b>\n\
+     • <code>/persona</code> — تغییر شخصیت و لحن دستیار (عادی، فنی، آموزشی، تحلیلگر، خلاصه، خلاق)\n\
+     • <code>/memory</code> — مشاهده، افزودن یا حذف حافظه شخصی (<code>/memory add متن</code>)\n\
+     • <code>/deep موضوع</code> — تحقیق عمیق چندمنبعی موازی با گزارش اجرایی و منابع\n\
+     • <code>/tldr لینک یا ریپلای</code> — خلاصه‌ساز فوق‌سریع مقاله و پیام‌های طولانی\n\
+     • <code>/routine</code> — روتین‌های یک‌کلیکی (صبح‌بخیر، نبض بازار، تمرکز و روتین شخصی)\n\
+     • <code>/agent سوال</code> — اجرای مستقیم هسته دستیار با ۱۹ ابزار زنده\n\n\
      💹 <b>بازار و ابزارهای مالی:</b>\n\
-     • <code>قیمت دلار</code> | <code>قیمت تتر</code> | <code>قیمت طلا</code> | <code>قیمت BTC</code> — بنر سه‌بعدی و دکمه‌های اختصاصی\n\
+     • <code>قیمت دلار</code> | <code>قیمت تتر</code> | <code>قیمت طلا</code> | <code>قیمت BTC</code> — بنر سه‌بعدی هخامنشی\n\
      • <code>/bubble</code> — تحلیل اختلاف دلار آزاد/تتر و حباب طلای ۱۸\n\
-     • <code>/alert BTC &gt; 105000</code> | <code>/alert list</code> | <code>/alert del شماره</code>\n\
-     • <code>/split 1250000 4</code> — محاسبه دونگ\n\
-     • <code>/loan 100000000 23 36</code> — محاسبه قسط وام\n\n\
-     ✨ <b>ابزارهای هوشمند:</b>\n\
-     • <code>/digest</code> — خلاصه امروز (تاریخ، هوا، بازار، خبر، یادآورها)\n\
-     • <code>/focus 25 نام‌کار</code> — تایمر تمرکز\n\
-     • <code>/agent سوال</code> — هسته دستیار با ابزارهای زنده | <code>/date</code> | <code>/remind دقیقه متن</code>\n\
+     • <code>/alert BTC &gt; 105000</code> | <code>/split 1250000 4</code> | <code>/loan 100000000 23 36</code>\n\n\
+     ✨ <b>ابزارهای روزمره:</b>\n\
+     • <code>/digest</code> | <code>/focus 25 کار</code> | <code>/date</code> | <code>/remind دقیقه متن</code>\n\
      • <code>/weather شهر</code> | <code>/news</code> | <code>/wiki موضوع</code> | <code>/ip آدرس</code>\n\
      • <code>/calc عبارت</code> | <code>/unit 5 جریب m2</code> | <code>/qr متن</code> | <code>/pass 16</code> | <code>/sha متن</code> | <code>/abjad متن</code>\n\
      • <code>/search عبارت</code> | <code>/dl لینک</code> | <code>/gh owner/repo</code> | <code>/tempmail</code>\n\
      • <code>/fal</code> | <code>/joke</code> | <code>/quote</code> | <code>/doz</code> | <code>/rps سنگ</code> | <code>/flip</code> | <code>/dice</code> | <code>/quiz</code>\n\n\
      🛡 <b>مدیریت و ضداسپم:</b>\n\
      • گروه: <code>فعال</code>، <code>پنل</code>، <code>اخطار</code>، <code>سکوت</code>، <code>بن</code>، <code>پاکسازی</code>، <code>فیلتر</code>\n\
-     • مدیر: <code>/panel</code>، <code>/spamcfg</code>، <code>/spamlist</code>، <code>/ban</code>، <code>/unban</code>، <code>/ghostban</code>، <code>/unghostban</code>، <code>/sh</code>"
+     • مدیر: <code>/panel</code>، <code>/corestat</code>، <code>/corehealth</code>، <code>/spamcfg</code>، <code>/spamlist</code>، <code>/ban</code>، <code>/ghostban</code>، <code>/sh</code>"
 }
 
 async fn handle_message(app: &App, msg: Message) {
@@ -591,7 +655,7 @@ async fn handle_message(app: &App, msg: Message) {
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v7.5.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه Rust v8.0.0 — هسته هوشمند نسل ۳)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -610,7 +674,7 @@ async fn handle_message(app: &App, msg: Message) {
                 return;
             }
             let (u, g, b, d) = app.store.counts();
-            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.5.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v8.0.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
             let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
             return;
         }
@@ -877,8 +941,124 @@ async fn handle_message(app: &App, msg: Message) {
             let _ = app.tg.send_html_full(chat_id, &html_escape(&ans), Some(msg.message_id), None, Some(EFFECT_FIRE), true).await;
             return;
         }
+        "/persona" | "/tone" => {
+            if !args.is_empty() {
+                if let Some(norm) = ai::normalize_persona(&args) {
+                    app.store.set_user_persona(uid, norm);
+                    let ps = ai::persona_spec(norm);
+                    let _ = app.tg.send_html(chat_id, &format!("🎭 شخصیت دستیار برای شما روی <b>{}</b> تنظیم شد.", ps.title), Some(msg.message_id), Some(ai::build_persona_kb(norm))).await;
+                    return;
+                }
+            }
+            let cur = app.store.get_user_persona(uid);
+            let ps = ai::persona_spec(&cur);
+            let _ = app.tg.send_html(
+                chat_id,
+                &format!("🎭 <b>شخصیت و لحن دستیار هوشمند (نسل ۳)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>\n\nیکی از حالت‌های زیر را انتخاب کنید:", ps.title, html_escape(ps.guide)),
+                Some(msg.message_id),
+                Some(ai::build_persona_kb(&cur)),
+            ).await;
+            return;
+        }
+        "/memory" | "/mem" => {
+            let sub = parts.get(1).map(|s| s.to_lowercase()).unwrap_or_else(|| "list".to_string());
+            let rest = if parts.len() > 2 { parts[2..].join(" ") } else { String::new() };
+            let txt = match sub.as_str() {
+                "add" | "save" | "افزودن" => ai::run_user_memory_action(&app.store, uid, "add", &rest, 0),
+                "del" | "delete" | "rm" | "حذف" => {
+                    let idx = innovations::parse_num_fa(&rest).unwrap_or(0.0).max(0.0) as usize;
+                    ai::run_user_memory_action(&app.store, uid, "delete", "", idx)
+                }
+                "clear" | "wipe" | "پاکسازی" => ai::run_user_memory_action(&app.store, uid, "clear", "", 0),
+                "list" | "ls" | "show" => ai::run_user_memory_action(&app.store, uid, "list", "", 0),
+                _ => ai::run_user_memory_action(&app.store, uid, "add", &args, 0),
+            };
+            let kb = vec![vec![
+                InlineBtn::cb("🧹 پاکسازی حافظه من", "c3m:clear"),
+                InlineBtn::cb("🎭 تغییر شخصیت", "c3m:persona"),
+            ]];
+            let _ = app.tg.send_html(chat_id, &html_escape(&txt), Some(msg.message_id), Some(kb)).await;
+            return;
+        }
+        "/deep" | "/research" => {
+            let topic = if !args.is_empty() {
+                args.clone()
+            } else {
+                msg.reply_to_message.as_ref().map(|r| r.body().trim().to_string()).unwrap_or_default()
+            };
+            if topic.is_empty() {
+                let _ = app.tg.send_html(chat_id, "🔬 <b>تحقیق عمیق چندمنبعی</b>\n\nنمونه:\n<code>/deep مقایسه قیمت و مشخصات آیفون ۱۶ و گلکسی S25</code>", Some(msg.message_id), None).await;
+                return;
+            }
+            app.tg.send_action(chat_id, "typing").await;
+            let ans = ai::run_deep_research(&app.tg.http, &app.cfg, &app.store, &topic).await;
+            let _ = app.tg.send_html(chat_id, &html_escape(&ans), Some(msg.message_id), None).await;
+            return;
+        }
+        "/tldr" | "/summary" => {
+            let src_txt = if !args.is_empty() {
+                args.clone()
+            } else {
+                msg.reply_to_message.as_ref().map(|r| r.body().trim().to_string()).unwrap_or_default()
+            };
+            if src_txt.is_empty() {
+                let _ = app.tg.send_html(chat_id, "⚡ <b>خلاصه‌ساز فوری (TL;DR)</b>\n\nروی یک پیام طولانی ریپلای کنید و <code>/tldr</code> بزنید، یا لینک بدهید:\n<code>/tldr https://example.com/article</code>", Some(msg.message_id), None).await;
+                return;
+            }
+            app.tg.send_action(chat_id, "typing").await;
+            let ans = ai::run_tldr_summarize(&app.tg.http, &app.cfg, &app.store, &src_txt, is_bot_admin).await;
+            let _ = app.tg.send_html(chat_id, &html_escape(&ans), Some(msg.message_id), None).await;
+            return;
+        }
+        "/routine" | "/macro" => {
+            let sub = parts.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
+            let rest = if parts.len() > 2 { parts[2..].join(" ") } else { String::new() };
+            if sub == "save" {
+                if let Some((rn, rp)) = rest.split_once('|') {
+                    if app.store.save_user_routine(uid, rn.trim(), rp.trim()) {
+                        let _ = app.tg.send_html(chat_id, &format!("✅ روتین شخصی <b>{}</b> ذخیره شد.\nاجرا: <code>/routine run {}</code>", html_escape(rn.trim()), html_escape(rn.trim())), Some(msg.message_id), Some(ai::build_routine_kb(&app.store, uid))).await;
+                        return;
+                    }
+                }
+                let _ = app.tg.send_html(chat_id, "⚠️ نمونه: <code>/routine save ورزش | برنامه تمرین ۱۵ دقیقه‌ای صبح بده</code>", Some(msg.message_id), None).await;
+                return;
+            }
+            if sub == "del" && !rest.is_empty() {
+                let ok = app.store.delete_user_routine(uid, &rest);
+                let _ = app.tg.send_html(chat_id, if ok { "🗑 روتین حذف شد." } else { "⚠️ روتینی با این نام پیدا نشد." }, Some(msg.message_id), None).await;
+                return;
+            }
+            if sub == "run" && !rest.is_empty() {
+                app.tg.send_action(chat_id, "typing").await;
+                let txt = ai::run_smart_routine(&app.tg.http, &app.cfg, &app.store, uid, &rest).await;
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(ai::build_routine_kb(&app.store, uid))).await;
+                return;
+            }
+            if matches!(sub.as_str(), "morning" | "market" | "focus") {
+                app.tg.send_action(chat_id, "typing").await;
+                let txt = ai::run_smart_routine(&app.tg.http, &app.cfg, &app.store, uid, &sub).await;
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(ai::build_routine_kb(&app.store, uid))).await;
+                return;
+            }
+            let _ = app.tg.send_html(
+                chat_id,
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.0.0)</b>\n\nیکی را انتخاب کنید یا روتین شخصی بسازید:\n• <code>/routine save نام | دستور دلخواه</code>\n• <code>/routine run نام</code> · <code>/routine del نام</code>",
+                Some(msg.message_id),
+                Some(ai::build_routine_kb(&app.store, uid)),
+            ).await;
+            return;
+        }
         "/corestat" if is_bot_admin => {
             let _ = app.tg.send_html(chat_id, &html_escape(&app.store.core_stats_text()), Some(msg.message_id), None).await;
+            return;
+        }
+        "/corehealth" if is_bot_admin => {
+            if args.eq_ignore_ascii_case("reset") {
+                ai::core_health_reset();
+                let _ = app.tg.send_html(chat_id, "✅ کش خواندنی و مدار محافظ تمام ابزارهای هسته v3 ریست شد.", Some(msg.message_id), None).await;
+            } else {
+                let _ = app.tg.send_html(chat_id, &ai::core_health_report_text(&app.store), Some(msg.message_id), None).await;
+            }
             return;
         }
         "/date" => {

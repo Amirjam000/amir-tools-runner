@@ -1,8 +1,8 @@
 [package]
 name = "amir_tools_bot"
-version = "7.5.0"
+version = "8.0.0"
 edition = "2021"
-description = "Amir Tools Telegram bot - complete modular native Rust v7.5.0 edition (SQLite + Neon/D1 multi-DB failover, Bot 1/2, cluster leader, anti-spam ghost-ban, 3D Achaemenid per-coin cards, native MTProto >50MB up to 2GB uploads, core AI agent, yt-dlp, group v2, games, admin)"
+description = "Amir Tools Telegram bot - native Rust v8.0.0 edition (Agent Core v3 with fast-path/circuit-breaker/critic-gate/personas/memory/deep-research/tldr/routines, SQLite + Neon/D1 multi-DB failover, Bot 1/2, cluster leader, anti-spam ghost-ban, 3D Achaemenid per-coin cards, native MTProto >50MB up to 2GB uploads, yt-dlp, group v2, games, admin)"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

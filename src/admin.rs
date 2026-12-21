@@ -32,14 +32,19 @@ pub const RELEASE_NOTES: &[(&str, &str, &str)] = &[
         "2026-12-21",
         "فعال‌سازی موتور نیتیو MTProto در نسخه Rust v7.5.0 با شناسه اختصاصی برای هر دو ربات جهت ارسال مستقیم فایل‌ها و ویدیوهای بالای ۵۰ مگابایت تا سقف ۲ گیگابایت بدون نیاز به سرور جداگانه.",
     ),
+    (
+        "2026-12-21-v8.0.0-agent-core-v3",
+        "2026-12-21",
+        "نسخه Rust v8.0.0: بازنویسی کامل هسته دستیار هوشمند (نسل ۳) با مسیر فوق‌سریع ریاضی/تاریخ/تبدیل واحد، حافظه شخصی ماندگار (/memory)، تغییر شخصیت و لحن (/persona)، تحقیق عمیق چندمنبعی (/deep)، خلاصه‌ساز فوری لینک و متن (/tldr)، روتین‌های یک‌کلیکی (/routine)، مدار محافظ ابزارها و داشبورد سلامت (/corehealth).",
+    ),
 ];
 
 pub fn build_admin_panel_kb() -> Keyboard {
     vec![
         vec![InlineBtn::cb("📊 آمار و وضعیت", "adm_stats"), InlineBtn::cb("🌐 کلاستر", "adm_cluster")],
         vec![InlineBtn::cb("🛡 لیست اسپم (موقت)", "adm_spamlist"), InlineBtn::cb("💾 بکاپ دیتابیس", "adm_backup_db")],
-        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew")],
-        vec![InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
+        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v3", "adm_corehealth")],
+        vec![InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew"), InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
     ]
 }
 
@@ -96,7 +101,7 @@ pub async fn handle_admin_callback(
                 "⚪ غیرفعال".to_string()
             };
             let txt = format!(
-                "👑 <b>پنل مدیریت Amir Tools (Rust v7.5.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🤖 نمونه: <b>{}</b>",
+                "👑 <b>پنل مدیریت Amir Tools (Rust v8.0.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v3</b>\n🤖 نمونه: <b>{}</b>",
                 u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
             );
             let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;
@@ -110,6 +115,11 @@ pub async fn handle_admin_callback(
             tg.answer_cb(cb_id, None, false).await;
             let txt = store.core_stats_text();
             let _ = tg.edit_html(chat_id, msg_id, &html_escape(&txt), Some(build_admin_panel_kb())).await;
+        }
+        "adm_corehealth" => {
+            tg.answer_cb(cb_id, None, false).await;
+            let txt = crate::ai::core_health_report_text(store);
+            let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;
         }
         "adm_spamlist" => {
             tg.answer_cb(cb_id, None, false).await;
