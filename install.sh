@@ -50,6 +50,7 @@ if [ ! -d "$INSTALL_DIR/venv" ]; then
 fi
 "$INSTALL_DIR/venv/bin/pip" install --upgrade pip
 "$INSTALL_DIR/venv/bin/pip" install --upgrade -r "$INSTALL_DIR/requirements.txt" "yt-dlp[default]"
+"$INSTALL_DIR/venv/bin/pip" install --upgrade cryptg || true
 echo "🌐 Installing Headless Chromium for Autonomous Browser Agent..."
 "$INSTALL_DIR/venv/bin/python" -m playwright install-deps chromium || true
 "$INSTALL_DIR/venv/bin/python" -m playwright install chromium || true

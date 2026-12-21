@@ -1,5 +1,5 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.4.0 EDITION
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.5.0 EDITION
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
 //! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
@@ -7,6 +7,7 @@
 //! - Cluster leader lease election, heartbeat & graceful SIGTERM release
 //! - Automatic temporary Ghost-Ban anti-spam shield (DB-persisted, auto-expiry)
 //! - 3D Achaemenid per-coin price banners (1536x1024 RGB PNG + smooth Persian atlas)
+//! - Native MTProto (`grammers-client`) direct >50MB up to 2GB file uploads for both bots
 //! - Price Alerts, Dollar/Tether Spread & Gold 18K Bubble, Daily Digest,
 //!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
 //! - Multi-tier AI failover (x-goog-api-key Gemini, Pollinations JSON, strict agent parser)
@@ -25,6 +26,7 @@ mod games;
 mod group;
 mod innovations;
 mod market;
+mod mtproto;
 mod security;
 mod spam;
 mod tg;
@@ -80,7 +82,13 @@ fn main_menu_kb(is_admin: bool) -> Keyboard {
 async fn main() -> Result<()> {
     let cfg = Config::load()?;
     let store = Store::open(&cfg.db_path, cfg.is_bot2)?;
-    let tg = TgClient::new(&cfg.tg_api_base, &cfg.bot_token)?;
+    let tg = TgClient::new_with_mtproto(
+        &cfg.tg_api_base,
+        &cfg.bot_token,
+        cfg.tg_api_id,
+        &cfg.tg_api_hash,
+        cfg.mtproto_enabled,
+    )?;
     let cloud = CloudDb::new(cfg.clone());
     let spam = SpamGuard::new();
     let spam_defaults = SpamConfig {
@@ -102,9 +110,11 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v7.4.0 starting ({} | DB: {})",
+        "🦀 Amir Tools Rust v7.5.0 starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
         if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
-        cfg.db_path.display()
+        cfg.db_path.display(),
+        if cfg.mtproto_enabled { "ON" } else { "OFF" },
+        cfg.max_upload_mb
     );
 
     if let Ok(me) = app.tg.get_me().await {
@@ -434,7 +444,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     match data.as_str() {
         "ui_main" => {
             let adm = app.store.is_admin_user(uid, app.cfg.owner_id);
-            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.4.0)</b>", Some(main_menu_kb(adm))).await;
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.5.0)</b>", Some(main_menu_kb(adm))).await;
         }
         "ui_digest" => {
             let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
@@ -464,7 +474,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
 }
 
 fn help_text() -> &'static str {
-    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.4.0)</b>\n\n\
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.5.0)</b>\n\n\
      💹 <b>بازار و ابزارهای مالی:</b>\n\
      • <code>قیمت دلار</code> | <code>قیمت تتر</code> | <code>قیمت طلا</code> | <code>قیمت BTC</code> — بنر سه‌بعدی و دکمه‌های اختصاصی\n\
      • <code>/bubble</code> — تحلیل اختلاف دلار آزاد/تتر و حباب طلای ۱۸\n\
@@ -581,7 +591,7 @@ async fn handle_message(app: &App, msg: Message) {
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v7.4.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه Rust v7.5.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -600,7 +610,7 @@ async fn handle_message(app: &App, msg: Message) {
                 return;
             }
             let (u, g, b, d) = app.store.counts();
-            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.4.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.5.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
             let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
             return;
         }

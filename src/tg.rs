@@ -170,20 +170,50 @@ pub struct TgClient {
     pub http: reqwest::Client,
     base: String,
     file_base: String,
+    is_local_api: bool,
+    mtproto: Option<std::sync::Arc<crate::mtproto::MtprotoUploader>>,
 }
 
 impl TgClient {
+    #[allow(dead_code)]
     pub fn new(api_base: &str, token: &str) -> Result<Self> {
+        Self::new_with_mtproto(api_base, token, 0, "", false)
+    }
+
+    pub fn new_with_mtproto(
+        api_base: &str,
+        token: &str,
+        tg_api_id: i32,
+        tg_api_hash: &str,
+        mtproto_enabled: bool,
+    ) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .connect_timeout(Duration::from_secs(15))
-            .user_agent("AmirToolsRust/7.0")
+            .user_agent("AmirToolsRust/7.5")
             .build()?;
         let base_trim = api_base.trim_end_matches('/');
+        let is_local_api = !base_trim.contains("api.telegram.org");
+        let mtproto = if mtproto_enabled && tg_api_id > 0 && tg_api_hash.len() >= 16 {
+            let up = crate::mtproto::MtprotoUploader::new(
+                tg_api_id,
+                tg_api_hash.to_string(),
+                token.to_string(),
+            );
+            if up.is_configured() {
+                Some(std::sync::Arc::new(up))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
             http,
             base: format!("{}/bot{}", base_trim, token),
             file_base: format!("{}/file/bot{}", base_trim, token),
+            is_local_api,
+            mtproto,
         })
     }
 
@@ -383,8 +413,29 @@ impl TgClient {
         reply_to: Option<i64>,
         kb: Option<Keyboard>,
     ) -> Result<Message> {
+        let meta_len = tokio::fs::metadata(path)
+            .await
+            .context("cannot stat upload file")?
+            .len();
+        const STD_BOT_API_LIMIT: u64 = 49 * 1024 * 1024;
+        if !self.is_local_api && meta_len > STD_BOT_API_LIMIT {
+            if let Some(ref mt) = self.mtproto {
+                let mid = mt
+                    .send_large_file(chat_id, method, path, filename, caption_html, reply_to, kb)
+                    .await?;
+                return Ok(Message {
+                    message_id: mid,
+                    chat: Chat {
+                        id: chat_id,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+            anyhow::bail!("فایل بزرگ‌تر از ۴۹ مگابایت است و MTProto فعال نیست.");
+        }
         let file = File::open(path).await.context("cannot open upload file")?;
-        let len = file.metadata().await?.len();
+        let len = meta_len;
         let stream = ReaderStream::new(file);
         let body = reqwest::Body::wrap_stream(stream);
         let part = Part::stream_with_length(body, len).file_name(filename.to_string());

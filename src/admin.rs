@@ -27,6 +27,11 @@ pub const RELEASE_NOTES: &[(&str, &str, &str)] = &[
         "2026-12-21",
         "بازطراحی کامل بنرهای قیمت نسخه Rust v7.4.0 با ابعاد ۱۵۳۶×۱۰۲۴، قاب سه‌بعدی هخامنشی و نشان فروهر، پس‌زمینه مات اسکناس دلار و خزانه اختصاصی هر ارز پشت شیشه نیمه‌شفاف، تایپوگرافی فارسی روان و تفکیک کامل طلای ۱۸ عیار از انس جهانی.",
     ),
+    (
+        "2026-12-21-v7.5.0-mtproto-2gb",
+        "2026-12-21",
+        "فعال‌سازی موتور نیتیو MTProto در نسخه Rust v7.5.0 با شناسه اختصاصی برای هر دو ربات جهت ارسال مستقیم فایل‌ها و ویدیوهای بالای ۵۰ مگابایت تا سقف ۲ گیگابایت بدون نیاز به سرور جداگانه.",
+    ),
 ];
 
 pub fn build_admin_panel_kb() -> Keyboard {
@@ -85,9 +90,14 @@ pub async fn handle_admin_callback(
         "adm_stats" | "adm_panel" => {
             tg.answer_cb(cb_id, None, false).await;
             let (u, g, b, d) = store.counts();
+            let mt_s = if cfg.mtproto_enabled {
+                format!("🟢 فعال (تا {} MB)", cfg.max_upload_mb)
+            } else {
+                "⚪ غیرفعال".to_string()
+            };
             let txt = format!(
-                "👑 <b>پنل مدیریت Amir Tools (Rust v7.4.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🤖 نمونه: <b>{}</b>",
-                u, g, b, d, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
+                "👑 <b>پنل مدیریت Amir Tools (Rust v7.5.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🤖 نمونه: <b>{}</b>",
+                u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
             );
             let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;
         }

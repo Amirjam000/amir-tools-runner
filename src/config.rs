@@ -50,6 +50,12 @@ pub fn default_ai_key() -> String {
     join_parts(&["s", "k-d30040332bd8c421", "-40ib8y-955d2827"])
 }
 
+pub const DEFAULT_TG_API_ID: i32 = 32297483;
+
+pub fn default_tg_api_hash() -> String {
+    join_parts(&["016b109d", "7d5e3d86", "ba33087d", "a973fd8c"])
+}
+
 pub fn default_backup_ai_key() -> String {
     join_parts(&["A", "Q.Ab8RN6LherIgGNHH", "8NWFYLFoqT6Cn3SNBIT", "4l-vIaWLZRo8jxg"])
 }
@@ -63,6 +69,9 @@ pub struct Config {
     pub owner_id: i64,
     pub host_instance_id: String,
     pub tg_api_base: String,
+    pub tg_api_id: i32,
+    pub tg_api_hash: String,
+    pub mtproto_enabled: bool,
     pub max_upload_mb: u64,
     pub neon_database_url: String,
     pub backup_db_urls: Vec<String>,
@@ -171,7 +180,34 @@ impl Config {
         let tg_api_base = get("TG_API_BASE", "https://api.telegram.org")
             .trim_end_matches('/')
             .to_string();
-        let default_limit = if tg_api_base.contains("api.telegram.org") { "49" } else { "1990" };
+        let mtproto_off = matches!(
+            get("MTPROTO_OFF", "0").trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        );
+        let raw_api_id = {
+            let v = get_opt("TG_API_ID");
+            if !v.is_empty() { v } else { get_opt("TELEGRAM_API_ID") }
+        };
+        let tg_api_id: i32 = raw_api_id
+            .parse::<i32>()
+            .ok()
+            .filter(|v| *v > 0)
+            .unwrap_or(DEFAULT_TG_API_ID);
+        let raw_api_hash = {
+            let v = get_opt("TG_API_HASH");
+            if !v.is_empty() { v } else { get_opt("TELEGRAM_API_HASH") }
+        };
+        let tg_api_hash = if raw_api_hash.len() >= 16 {
+            raw_api_hash
+        } else {
+            default_tg_api_hash()
+        };
+        let mtproto_enabled = !mtproto_off && tg_api_id > 0 && tg_api_hash.len() >= 16;
+        let default_limit = if !tg_api_base.contains("api.telegram.org") || mtproto_enabled {
+            "1950"
+        } else {
+            "49"
+        };
 
         let host_name = get_opt("HOSTNAME");
         let host_base = if !host_name.is_empty() {
@@ -201,7 +237,12 @@ impl Config {
             owner_id,
             host_instance_id,
             tg_api_base,
-            max_upload_mb: get("MAX_UPLOAD_MB", default_limit).parse().unwrap_or(49),
+            tg_api_id,
+            tg_api_hash,
+            mtproto_enabled,
+            max_upload_mb: get("MAX_UPLOAD_MB", default_limit)
+                .parse()
+                .unwrap_or(if mtproto_enabled { 1950 } else { 49 }),
             neon_database_url: get("NEON_DATABASE_URL", &default_neon_url()),
             backup_db_urls,
             cf_account_id: get("CF_ACCOUNT_ID", DEFAULT_CF_ACCOUNT_ID),
@@ -247,6 +288,7 @@ impl Config {
 
         // Register all active secrets with the global scrubber so nothing can leak.
         crate::security::register_secret(&cfg.bot_token);
+        crate::security::register_secret(&cfg.tg_api_hash);
         crate::security::register_secret(&cfg.neon_database_url);
         for u in &cfg.backup_db_urls {
             crate::security::register_secret(u);
