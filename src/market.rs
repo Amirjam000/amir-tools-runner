@@ -82,6 +82,34 @@ pub fn parse_coin_alias(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Parses «قیمت <ارز>» / «نرخ <ارز>» / «price <ارز>» / «بررسی <ارز>» (rejects «چک <ارز>»).
+pub fn parse_price_trigger(raw: &str) -> Option<&'static str> {
+    let cleaned = raw
+        .replace('ي', "ی")
+        .replace('ك', "ک")
+        .replace('\u{200c}', " ");
+    let t = cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '؟' | '?' | '!' | '.' | '،' | ' '))
+        .to_string();
+    if t.is_empty() || t.chars().count() > 44 {
+        return None;
+    }
+    let lower = t.to_lowercase();
+    let rest = ["قیمت ", "نرخ ", "price ", "بررسی ", "/قیمت ", "/price "]
+        .iter()
+        .find_map(|p| lower.strip_prefix(p))?;
+    let mut body = rest.trim();
+    for filler in ["لحظه ای ", "الان ", "امروز ", "زنده ", "روز "] {
+        if let Some(b2) = body.strip_prefix(filler) {
+            body = b2.trim();
+        }
+    }
+    parse_coin_alias(body)
+}
+
 pub fn fmt_num(v: f64) -> String {
     let abs = v.abs();
     let raw = if abs >= 100.0 {
@@ -694,6 +722,8 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
         '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
         ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
+        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
         '@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10110, 0b10000, 0b01110],
         _ => [0; 7],
     }
@@ -1129,7 +1159,7 @@ pub fn render_price_card_png_ex(
     let hi_s = format!("H {}", fmt_num(max_p));
     let lo_s = format!("L {}", fmt_num(min_p));
     draw_text(&mut img, 84, 310, &hi_s, 2, [38, 214, 134], 0.95);
-    draw_text(&mut img, 300, 310, &lo_s, 2, [255, 86, 108], 0.95);
+    draw_text(&mut img, 258, 310, &lo_s, 2, [255, 86, 108], 0.95);
 
     // 6. Smooth Catmull-Rom glowing area chart
     let (gx0, gy0, gx1, gy1) = (84.0f32, 344.0f32, 876.0f32, 492.0f32);
@@ -1192,9 +1222,45 @@ pub fn render_price_card_png_ex(
     fill_circle_aa(&mut img, lx, ly, 8.5, [255, 255, 255], 1.0);
     fill_circle_aa(&mut img, lx, ly, 5.2, th.line, 1.0);
 
-    // 7. Footer bar
-    draw_text(&mut img, 84, 514, "AMIR TOOLS 3D", 2, mut_c, 0.85);
-    draw_text(&mut img, 796, 514, "NOW", 2, th.line, 1.0);
+    // 6b. Iranian quick-convert strip (compact millions, right-aligned inside card frame)
+    let fmt_compact_t = |v: f64| -> String {
+        if v >= 1_000_000_000.0 {
+            format!("{:.2}B", v / 1_000_000_000.0)
+        } else if v >= 100_000_000.0 {
+            format!("{:.1}M", v / 1_000_000.0)
+        } else if v >= 1_000_000.0 {
+            format!("{:.2}M", v / 1_000_000.0)
+        } else if v >= 1_000.0 {
+            format!("{:.0}K", v / 1_000.0)
+        } else {
+            fmt_num(v)
+        }
+    };
+    let quick_txt = if matches!(s_sym.as_str(), "USD" | "USDT") && c_val > 0.0 {
+        format!("100 {}={}  500={}", s_sym, fmt_compact_t(c_val * 100.0), fmt_compact_t(c_val * 500.0))
+    } else if s_sym == "GOLD18" && c_val > 0.0 {
+        format!("MESGHAL={}  10G={}", fmt_compact_t(c_val * 4.3318), fmt_compact_t(c_val * 10.0))
+    } else if c_val > 0.0 {
+        let q100 = 100.0 / c_val;
+        let q_fmt = if q100 >= 10.0 { format!("{:.1}", q100) } else if q100 >= 1.0 { format!("{:.2}", q100) } else { format!("{:.5}", q100) };
+        let mood = if pos >= 0.86 && chg >= 0.0 { "NEAR HIGH" } else if chg >= 3.0 { "STRONG UP" } else if chg >= 0.0 { "BULLISH" } else if chg <= -3.0 { "SELLING" } else { "COOLING" };
+        format!("$100={} {}  {}", q_fmt, s_sym, mood)
+    } else {
+        "LIVE TEHRAN MARKET".to_string()
+    };
+    let qw = (quick_txt.chars().count() as i32) * 12;
+    let qx = (gx1 as i32 - qw).max(468);
+    draw_text(&mut img, qx, 310, &quick_txt, 2, th.line, 0.92);
+
+    // 7. Footer bar (channel-ready watermark + command tip + Jalali date, flush with gx0..gx1)
+    let jdate: String = crate::innovations::now_jalali_str().split_whitespace().next().unwrap_or("").to_string();
+    let j_lbl = if jdate.is_empty() { "NOW" } else { &jdate };
+    let cmd_lbl = format!("PRICE {}", s_sym);
+    draw_text(&mut img, 84, 514, "@GAME_IRAN_AMIR_BOT", 2, ink, 0.88);
+    let cmd_x = ((84 + 876) / 2) - ((cmd_lbl.chars().count() as i32) * 6);
+    draw_text(&mut img, cmd_x, 514, &cmd_lbl, 2, th.line, 0.95);
+    let j_x = gx1 as i32 - ((j_lbl.chars().count() as i32) * 12);
+    draw_text(&mut img, j_x, 514, j_lbl, 2, mut_c, 0.90);
 
     let mut buf = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(img)
@@ -1227,7 +1293,7 @@ pub fn format_full_market_board(snap: &MarketSnapshot) -> String {
             ));
         }
     }
-    lines.push("\n💡 برای کارت اختصاصی هر ارز بنویسید: <code>دلار</code>، <code>تتر</code>، <code>طلا</code> یا <code>BTC</code>".to_string());
+    lines.push("\n💡 برای بنر اختصاصی هر ارز بنویسید: <code>قیمت دلار</code>، <code>قیمت تتر</code>، <code>قیمت طلا</code> یا <code>قیمت BTC</code>".to_string());
     lines.join("\n")
 }
 
@@ -1317,6 +1383,13 @@ mod tests {
 
     #[test]
     fn test_per_coin_custom_kb_distinct() {
+        assert_eq!(parse_price_trigger("قیمت دلار"), Some("USD"));
+        assert_eq!(parse_price_trigger("قیمت تتر"), Some("USDT"));
+        assert_eq!(parse_price_trigger("قیمت طلا"), Some("GOLD18"));
+        assert_eq!(parse_price_trigger("قیمت btc"), Some("BTC"));
+        assert_eq!(parse_price_trigger("قیمت لحظه‌ای اتریوم"), Some("ETH"));
+        assert_eq!(parse_price_trigger("چک دلار"), None);
+        assert_eq!(parse_price_trigger("چک btc"), None);
         let usd = build_coin_custom_kb("USD");
         let g18 = build_coin_custom_kb("GOLD18");
         let btc = build_coin_custom_kb("BTC");

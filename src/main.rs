@@ -892,8 +892,8 @@ async fn handle_message(app: &App, msg: Message) {
         _ => {}
     }
 
-    // 6. Direct coin name / Persian market shortcuts
-    if let Some(sym) = market::parse_coin_alias(&body) {
+    // 6. «قیمت <ارز>» / Persian market shortcuts
+    if let Some(sym) = market::parse_price_trigger(&body) {
         market::send_coin_card(&app.tg, chat_id, sym, Some(msg.message_id)).await;
         return;
     }
