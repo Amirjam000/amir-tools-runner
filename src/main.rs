@@ -1,12 +1,12 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.0 EDITION
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.4.0 EDITION
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
 //! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
 //! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
 //! - Cluster leader lease election, heartbeat & graceful SIGTERM release
 //! - Automatic temporary Ghost-Ban anti-spam shield (DB-persisted, auto-expiry)
-//! - Redesigned per-coin price cards (native PNG sparkline + custom buttons)
+//! - 3D Achaemenid per-coin price banners (1536x1024 RGB PNG + smooth Persian atlas)
 //! - Price Alerts, Dollar/Tether Spread & Gold 18K Bubble, Daily Digest,
 //!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
 //! - Multi-tier AI failover (x-goog-api-key Gemini, Pollinations JSON, strict agent parser)
@@ -16,6 +16,8 @@
 
 mod admin;
 mod ai;
+mod banner_art;
+mod banner_atlas_meta;
 mod cloud_db;
 mod config;
 mod db;
@@ -100,7 +102,7 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v7.0 starting ({} | DB: {})",
+        "🦀 Amir Tools Rust v7.4.0 starting ({} | DB: {})",
         if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
         cfg.db_path.display()
     );
@@ -349,7 +351,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     // Per-coin custom price buttons
     if let Some(sym) = data.strip_prefix("get_") {
         app.tg.answer_cb(&cb.id, Some("⏳ در حال دریافت نرخ لحظه‌ای..."), false).await;
-        market::send_coin_card(&app.tg, chat_id, sym, Some(msg_id)).await;
+        market::send_coin_card(&app.tg, chat_id, sym, Some(msg_id), &app.cfg.bot_username).await;
         return;
     }
     if data == "cpri_board" {
@@ -432,7 +434,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     match data.as_str() {
         "ui_main" => {
             let adm = app.store.is_admin_user(uid, app.cfg.owner_id);
-            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.0)</b>", Some(main_menu_kb(adm))).await;
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.4.0)</b>", Some(main_menu_kb(adm))).await;
         }
         "ui_digest" => {
             let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
@@ -462,9 +464,9 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
 }
 
 fn help_text() -> &'static str {
-    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.0)</b>\n\n\
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.4.0)</b>\n\n\
      💹 <b>بازار و ابزارهای مالی:</b>\n\
-     • <code>دلار</code> | <code>تتر</code> | <code>طلا</code> | <code>BTC</code> — کارت و دکمه‌های اختصاصی\n\
+     • <code>قیمت دلار</code> | <code>قیمت تتر</code> | <code>قیمت طلا</code> | <code>قیمت BTC</code> — بنر سه‌بعدی و دکمه‌های اختصاصی\n\
      • <code>/bubble</code> — تحلیل اختلاف دلار آزاد/تتر و حباب طلای ۱۸\n\
      • <code>/alert BTC &gt; 105000</code> | <code>/alert list</code> | <code>/alert del شماره</code>\n\
      • <code>/split 1250000 4</code> — محاسبه دونگ\n\
@@ -579,7 +581,7 @@ async fn handle_message(app: &App, msg: Message) {
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v7.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه Rust v7.4.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -598,7 +600,7 @@ async fn handle_message(app: &App, msg: Message) {
                 return;
             }
             let (u, g, b, d) = app.store.counts();
-            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.4.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
             let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
             return;
         }
@@ -894,7 +896,7 @@ async fn handle_message(app: &App, msg: Message) {
 
     // 6. «قیمت <ارز>» / Persian market shortcuts
     if let Some(sym) = market::parse_price_trigger(&body) {
-        market::send_coin_card(&app.tg, chat_id, sym, Some(msg.message_id)).await;
+        market::send_coin_card(&app.tg, chat_id, sym, Some(msg.message_id), &app.cfg.bot_username).await;
         return;
     }
     if matches!(low.as_str(), "حباب طلا" | "اختلاف دلار") {
