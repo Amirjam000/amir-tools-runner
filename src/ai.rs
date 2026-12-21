@@ -1,5 +1,5 @@
 //! ============================================================================
-//! 🧠 AMIR TOOLS AGENT CORE v3 (Native Rust v8.0.0)
+//! 🧠 AMIR TOOLS AGENT CORE v3 (Native Rust v8.1.0)
 //! ============================================================================
 //! Complete rewrite of the autonomous multi-step AI Core:
 //! - Adaptive Complexity Router & Deterministic Fast-Path (instant safe math, Iran Jalali clock, unit conversion)
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const CORE_VERSION: &str = "Core v3 (Rust v8.0.0)";
+pub const CORE_VERSION: &str = "Core v3 (Rust v8.1.0)";
 const CB_FAIL_THRESHOLD: u32 = 3;
 const CB_OPEN_SECS: u64 = 90;
 const TTL_CACHE_SECS: u64 = 20;

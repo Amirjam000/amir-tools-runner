@@ -1,5 +1,5 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v8.0.0 EDITION (AGENT CORE v3)
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v8.1.0 EDITION (AGENT CORE v3)
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
 //! - Agent Core v3: adaptive fast-path, per-user AI personas (/persona), episodic memory (/memory),
@@ -9,7 +9,7 @@
 //! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
 //! - Cluster leader lease election, heartbeat & graceful SIGTERM release
 //! - Automatic temporary Ghost-Ban anti-spam shield (DB-persisted, auto-expiry)
-//! - 3D Achaemenid per-coin price banners (1536x1024 RGB PNG + smooth Persian atlas)
+//! - Minimalist Multi-Era Persian Heritage 3D price banners across all 8 Iranian historical eras (1536x1024 RGB PNG)
 //! - Native MTProto (`grammers-client`) direct >50MB up to 2GB file uploads for both bots
 //! - Price Alerts, Dollar/Tether Spread & Gold 18K Bubble, Daily Digest,
 //!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
@@ -113,7 +113,7 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v8.0.0 (Core v3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
+        "🦀 Amir Tools Rust v8.1.0 (Core v3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
         if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
         cfg.db_path.display(),
         if cfg.mtproto_enabled { "ON" } else { "OFF" },
@@ -487,7 +487,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     match data.as_str() {
         "ui_main" => {
             let adm = app.store.is_admin_user(uid, app.cfg.owner_id);
-            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v8.0.0)</b>", Some(main_menu_kb(adm))).await;
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v8.1.0)</b>", Some(main_menu_kb(adm))).await;
         }
         "ui_persona" => {
             let cur = app.store.get_user_persona(uid);
@@ -502,7 +502,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
         "ui_routine" => {
             let _ = app.tg.send_html(
                 chat_id,
-                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.0.0)</b>\n\nیکی را بزنید یا با <code>/routine save نام | دستور</code> روتین شخصی بسازید:",
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.1.0)</b>\n\nیکی را بزنید یا با <code>/routine save نام | دستور</code> روتین شخصی بسازید:",
                 Some(msg_id),
                 Some(ai::build_routine_kb(&app.store, uid)),
             ).await;
@@ -535,8 +535,8 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
 }
 
 fn help_text() -> &'static str {
-    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v8.0.0 — هسته نسل ۳)</b>\n\n\
-     🧠 <b>هسته هوشمند و نوآوری‌های v8.0.0:</b>\n\
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v8.1.0 — هسته نسل ۳)</b>\n\n\
+     🧠 <b>هسته هوشمند و نوآوری‌های v8.1.0:</b>\n\
      • <code>/persona</code> — تغییر شخصیت و لحن دستیار (عادی، فنی، آموزشی، تحلیلگر، خلاصه، خلاق)\n\
      • <code>/memory</code> — مشاهده، افزودن یا حذف حافظه شخصی (<code>/memory add متن</code>)\n\
      • <code>/deep موضوع</code> — تحقیق عمیق چندمنبعی موازی با گزارش اجرایی و منابع\n\
@@ -655,7 +655,7 @@ async fn handle_message(app: &App, msg: Message) {
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v8.0.0 — هسته هوشمند نسل ۳)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه Rust v8.1.0 — هسته هوشمند نسل ۳)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -674,7 +674,7 @@ async fn handle_message(app: &App, msg: Message) {
                 return;
             }
             let (u, g, b, d) = app.store.counts();
-            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v8.0.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v8.1.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
             let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
             return;
         }
@@ -1042,7 +1042,7 @@ async fn handle_message(app: &App, msg: Message) {
             }
             let _ = app.tg.send_html(
                 chat_id,
-                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.0.0)</b>\n\nیکی را انتخاب کنید یا روتین شخصی بسازید:\n• <code>/routine save نام | دستور دلخواه</code>\n• <code>/routine run نام</code> · <code>/routine del نام</code>",
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v8.1.0)</b>\n\nیکی را انتخاب کنید یا روتین شخصی بسازید:\n• <code>/routine save نام | دستور دلخواه</code>\n• <code>/routine run نام</code> · <code>/routine del نام</code>",
                 Some(msg.message_id),
                 Some(ai::build_routine_kb(&app.store, uid)),
             ).await;

@@ -466,17 +466,18 @@ pub fn format_coin_card_caption(sym: &str, snap: &MarketSnapshot, chg: f64, hi: 
 
 #[derive(Clone, Copy)]
 struct CoinTheme {
-    is_dark: bool,
-    card0: [u8; 3],
-    card1: [u8; 3],
-    border: [u8; 3],
-    spot: [u8; 3],
+    era_key: &'static str,
+    era_sprite: &'static str,
+    base: [u8; 3],
+    surf: [u8; 3],
+    acc: [u8; 3],
+    gold: [u8; 3],
+    veil: f32,
     coin_face: [u8; 3],
     coin_lite: [u8; 3],
     coin_deep: [u8; 3],
     rim_gold: [u8; 3],
     rim_dark: [u8; 3],
-    line: [u8; 3],
     tilt: f32,
 }
 
@@ -498,91 +499,114 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
     [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
 }
 
+const PERSIAN_ERA_CYCLE: &[(&str, &str)] = &[
+    ("era_modern", "era_modern"),
+    ("era_safavid", "era_safavid"),
+    ("era_sassanian", "era_sassanian"),
+    ("era_seljuk", "era_seljuk"),
+    ("era_parthian", "era_parthian"),
+    ("era_elamite", "era_elamite"),
+    ("era_zand_qajar", "era_zand_qajar"),
+    ("faravahar_gold", "era_achaemenid"),
+];
+
 fn coin_theme(sym: &str) -> CoinTheme {
     match sym.to_uppercase().as_str() {
         "USD" => CoinTheme {
-            is_dark: false,
-            card0: [242, 249, 245], card1: [216, 236, 226], border: [204, 168, 86], spot: [28, 176, 112],
+            era_key: "faravahar_gold", era_sprite: "era_achaemenid",
+            base: [10, 22, 18], surf: [16, 33, 27], acc: [86, 206, 152], gold: [218, 188, 122], veil: 0.72,
             coin_face: [22, 128, 86], coin_lite: [106, 224, 168], coin_deep: [10, 62, 42],
-            rim_gold: [236, 196, 98], rim_dark: [142, 102, 30], line: [14, 146, 94],
-            tilt: 0.22,
+            rim_gold: [236, 196, 98], rim_dark: [142, 102, 30], tilt: 0.22,
         },
         "USDT" => CoinTheme {
-            is_dark: true,
-            card0: [8, 28, 30], card1: [5, 18, 20], border: [72, 224, 198], spot: [32, 206, 180],
+            era_key: "era_sassanian", era_sprite: "era_sassanian",
+            base: [9, 22, 25], surf: [14, 34, 38], acc: [74, 204, 194], gold: [206, 198, 172], veil: 0.74,
             coin_face: [22, 148, 134], coin_lite: [102, 238, 220], coin_deep: [8, 68, 64],
-            rim_gold: [188, 246, 238], rim_dark: [14, 88, 82], line: [48, 232, 204],
-            tilt: -0.20,
+            rim_gold: [188, 246, 238], rim_dark: [14, 88, 82], tilt: -0.20,
         },
         "GOLD18" => CoinTheme {
-            is_dark: true,
-            card0: [30, 22, 10], card1: [16, 12, 6], border: [246, 204, 96], spot: [246, 192, 64],
+            era_key: "era_zand_qajar", era_sprite: "era_zand_qajar",
+            base: [21, 16, 10], surf: [33, 25, 16], acc: [234, 194, 98], gold: [238, 204, 122], veil: 0.74,
             coin_face: [208, 152, 34], coin_lite: [255, 236, 142], coin_deep: [104, 68, 10],
-            rim_gold: [255, 224, 118], rim_dark: [122, 82, 14], line: [252, 204, 72],
-            tilt: 0.19,
+            rim_gold: [255, 224, 118], rim_dark: [122, 82, 14], tilt: 0.19,
         },
         "PAXG" => CoinTheme {
-            is_dark: true,
-            card0: [12, 22, 46], card1: [8, 14, 32], border: [228, 198, 130], spot: [96, 142, 224],
+            era_key: "era_elamite", era_sprite: "era_elamite",
+            base: [11, 17, 30], surf: [18, 27, 46], acc: [218, 184, 114], gold: [222, 194, 134], veil: 0.76,
             coin_face: [26, 52, 108], coin_lite: [246, 226, 168], coin_deep: [10, 22, 54],
-            rim_gold: [236, 206, 136], rim_dark: [116, 92, 46], line: [234, 198, 118],
-            tilt: -0.20,
+            rim_gold: [236, 206, 136], rim_dark: [116, 92, 46], tilt: -0.20,
         },
         "BTC" => CoinTheme {
-            is_dark: true,
-            card0: [28, 19, 12], card1: [16, 11, 8], border: [250, 170, 56], spot: [248, 150, 34],
+            era_key: "era_safavid", era_sprite: "era_safavid",
+            base: [20, 15, 11], surf: [32, 24, 18], acc: [238, 168, 76], gold: [220, 190, 128], veil: 0.76,
             coin_face: [228, 132, 22], coin_lite: [255, 214, 106], coin_deep: [112, 54, 6],
-            rim_gold: [255, 208, 96], rim_dark: [128, 66, 8], line: [252, 168, 46],
-            tilt: 0.24,
+            rim_gold: [255, 208, 96], rim_dark: [128, 66, 8], tilt: 0.24,
         },
         "ETH" => CoinTheme {
-            is_dark: true,
-            card0: [15, 20, 44], card1: [10, 13, 30], border: [142, 160, 255], spot: [112, 134, 252],
+            era_key: "era_seljuk", era_sprite: "era_seljuk",
+            base: [11, 15, 29], surf: [18, 24, 44], acc: [132, 162, 242], gold: [214, 188, 132], veil: 0.76,
             coin_face: [76, 94, 206], coin_lite: [188, 202, 255], coin_deep: [32, 40, 104],
-            rim_gold: [214, 224, 255], rim_dark: [54, 66, 154], line: [134, 156, 255],
-            tilt: -0.21,
+            rim_gold: [214, 224, 255], rim_dark: [54, 66, 154], tilt: -0.21,
         },
         "SOL" => CoinTheme {
-            is_dark: true,
-            card0: [20, 12, 38], card1: [10, 14, 28], border: [56, 232, 198], spot: [156, 78, 250],
+            era_key: "era_parthian", era_sprite: "era_parthian",
+            base: [17, 13, 28], surf: [27, 21, 44], acc: [174, 136, 240], gold: [214, 200, 164], veil: 0.78,
             coin_face: [44, 30, 82], coin_lite: [96, 244, 212], coin_deep: [22, 12, 46],
-            rim_gold: [68, 238, 204], rim_dark: [146, 62, 224], line: [42, 234, 196],
-            tilt: 0.22,
+            rim_gold: [68, 238, 204], rim_dark: [146, 62, 224], tilt: 0.22,
         },
         "TON" => CoinTheme {
-            is_dark: false,
-            card0: [240, 248, 255], card1: [214, 233, 250], border: [44, 136, 212], spot: [30, 154, 242],
+            era_key: "era_modern", era_sprite: "era_modern",
+            base: [9, 19, 30], surf: [15, 30, 46], acc: [86, 188, 238], gold: [212, 202, 170], veil: 0.78,
             coin_face: [0, 136, 218], coin_lite: [132, 218, 255], coin_deep: [0, 68, 126],
-            rim_gold: [218, 244, 255], rim_dark: [0, 92, 162], line: [0, 124, 208],
-            tilt: -0.22,
+            rim_gold: [218, 244, 255], rim_dark: [0, 92, 162], tilt: -0.22,
         },
         "BNB" => CoinTheme {
-            is_dark: true,
-            card0: [26, 22, 16], card1: [15, 13, 10], border: [246, 196, 46], spot: [244, 190, 28],
+            era_key: "era_zand_qajar", era_sprite: "era_zand_qajar",
+            base: [19, 17, 12], surf: [31, 27, 19], acc: [234, 188, 76], gold: [228, 198, 126], veil: 0.76,
             coin_face: [36, 34, 30], coin_lite: [255, 224, 96], coin_deep: [14, 12, 10],
-            rim_gold: [246, 194, 32], rim_dark: [142, 102, 10], line: [248, 198, 42],
-            tilt: 0.21,
+            rim_gold: [246, 194, 32], rim_dark: [142, 102, 10], tilt: 0.21,
         },
         "TRX" => CoinTheme {
-            is_dark: true,
-            card0: [32, 12, 16], card1: [18, 8, 11], border: [246, 92, 104], spot: [242, 54, 70],
+            era_key: "era_modern", era_sprite: "era_modern",
+            base: [23, 12, 16], surf: [36, 19, 25], acc: [234, 108, 124], gold: [216, 188, 136], veil: 0.78,
             coin_face: [196, 26, 40], coin_lite: [255, 136, 144], coin_deep: [92, 10, 18],
-            rim_gold: [255, 174, 178], rim_dark: [124, 16, 26], line: [248, 74, 88],
-            tilt: -0.22,
+            rim_gold: [255, 174, 178], rim_dark: [124, 16, 26], tilt: -0.22,
         },
         "DOGE" => CoinTheme {
-            is_dark: false,
-            card0: [252, 247, 232], card1: [236, 222, 188], border: [188, 146, 62], spot: [204, 160, 56],
+            era_key: "era_elamite", era_sprite: "era_elamite",
+            base: [20, 17, 11], surf: [32, 27, 18], acc: [222, 186, 98], gold: [226, 198, 132], veil: 0.78,
             coin_face: [194, 156, 62], coin_lite: [250, 228, 148], coin_deep: [108, 82, 24],
-            rim_gold: [246, 218, 128], rim_dark: [132, 100, 32], line: [164, 120, 24],
-            tilt: 0.21,
+            rim_gold: [246, 218, 128], rim_dark: [132, 100, 32], tilt: 0.21,
         },
         "XRP" => CoinTheme {
-            is_dark: true,
-            card0: [12, 24, 42], card1: [8, 16, 28], border: [126, 196, 248], spot: [72, 168, 246],
+            era_key: "era_safavid", era_sprite: "era_safavid",
+            base: [11, 19, 28], surf: [18, 30, 44], acc: [126, 188, 232], gold: [212, 194, 146], veil: 0.78,
             coin_face: [36, 86, 142], coin_lite: [148, 214, 255], coin_deep: [16, 40, 74],
-            rim_gold: [198, 232, 255], rim_dark: [28, 68, 118], line: [86, 182, 252],
-            tilt: -0.19,
+            rim_gold: [198, 232, 255], rim_dark: [28, 68, 118], tilt: -0.19,
+        },
+        "ADA" => CoinTheme {
+            era_key: "era_parthian", era_sprite: "era_parthian",
+            base: [10, 17, 30], surf: [16, 27, 46], acc: [112, 164, 242], gold: [214, 196, 148], veil: 0.78,
+            coin_face: [40, 88, 182], coin_lite: [158, 202, 255], coin_deep: [18, 38, 88],
+            rim_gold: [210, 228, 255], rim_dark: [32, 62, 134], tilt: 0.20,
+        },
+        "LTC" => CoinTheme {
+            era_key: "faravahar_gold", era_sprite: "era_achaemenid",
+            base: [14, 18, 26], surf: [22, 28, 40], acc: [164, 184, 218], gold: [214, 196, 150], veil: 0.78,
+            coin_face: [74, 96, 138], coin_lite: [214, 224, 242], coin_deep: [34, 46, 72],
+            rim_gold: [220, 228, 242], rim_dark: [56, 72, 108], tilt: -0.20,
+        },
+        "AVAX" => CoinTheme {
+            era_key: "era_sassanian", era_sprite: "era_sassanian",
+            base: [22, 12, 15], surf: [35, 19, 24], acc: [232, 112, 122], gold: [218, 192, 140], veil: 0.78,
+            coin_face: [194, 42, 54], coin_lite: [255, 150, 158], coin_deep: [96, 18, 24],
+            rim_gold: [248, 188, 192], rim_dark: [128, 24, 34], tilt: 0.20,
+        },
+        "SUI" => CoinTheme {
+            era_key: "era_seljuk", era_sprite: "era_seljuk",
+            base: [9, 18, 28], surf: [15, 29, 44], acc: [92, 192, 242], gold: [212, 196, 152], veil: 0.78,
+            coin_face: [34, 128, 198], coin_lite: [156, 226, 255], coin_deep: [14, 58, 102],
+            rim_gold: [204, 236, 255], rim_dark: [26, 92, 152], tilt: -0.20,
         },
         other => {
             let mut h: u32 = 2166136261;
@@ -590,19 +614,27 @@ fn coin_theme(sym: &str) -> CoinTheme {
                 h ^= b as u32;
                 h = h.wrapping_mul(16777619);
             }
+            let (era_key, era_sprite) = PERSIAN_ERA_CYCLE[(h as usize) % PERSIAN_ERA_CYCLE.len()];
             let hue = (h % 360) as f32 / 360.0;
+            let raw_acc = hsv_to_rgb(hue, 0.56, 0.90);
+            let acc = [
+                ((raw_acc[0] as f32 * 0.86 + 32.0).clamp(78.0, 236.0)) as u8,
+                ((raw_acc[1] as f32 * 0.86 + 32.0).clamp(78.0, 236.0)) as u8,
+                ((raw_acc[2] as f32 * 0.86 + 32.0).clamp(78.0, 236.0)) as u8,
+            ];
+            let base = [
+                (acc[0] as f32 * 0.06 + 9.0) as u8,
+                (acc[1] as f32 * 0.06 + 11.0) as u8,
+                (acc[2] as f32 * 0.06 + 15.0) as u8,
+            ];
+            let surf = [base[0].saturating_add(9), base[1].saturating_add(10), base[2].saturating_add(12)];
             CoinTheme {
-                is_dark: true,
-                card0: hsv_to_rgb(hue, 0.44, 0.14),
-                card1: hsv_to_rgb(hue, 0.50, 0.08),
-                border: hsv_to_rgb(hue, 0.58, 0.94),
-                spot: hsv_to_rgb(hue, 0.76, 0.94),
-                coin_face: hsv_to_rgb(hue, 0.76, 0.72),
-                coin_lite: hsv_to_rgb(hue, 0.32, 0.98),
-                coin_deep: hsv_to_rgb(hue, 0.82, 0.34),
-                rim_gold: hsv_to_rgb(hue, 0.22, 0.98),
-                rim_dark: hsv_to_rgb(hue, 0.78, 0.44),
-                line: hsv_to_rgb(hue, 0.68, 0.98),
+                era_key, era_sprite, base, surf, acc, gold: [218, 192, 134], veil: 0.78,
+                coin_face: hsv_to_rgb(hue, 0.68, 0.66),
+                coin_lite: hsv_to_rgb(hue, 0.28, 0.96),
+                coin_deep: hsv_to_rgb(hue, 0.76, 0.30),
+                rim_gold: hsv_to_rgb(hue, 0.20, 0.96),
+                rim_dark: hsv_to_rgb(hue, 0.72, 0.40),
                 tilt: if h & 1 == 0 { 0.20 } else { -0.20 },
             }
         }
@@ -713,7 +745,7 @@ fn tag_sprite_key(sym: &str) -> &'static str {
 
 fn draw_procedural_coin(img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, th: &CoinTheme, ocx: f32, ocy: f32, cr: f32, sym: &str) {
     let dx_dir = if th.tilt >= 0.0 { -0.82f32 } else { 0.82f32 };
-    let depth = 22i32;
+    let depth = 20i32;
     let fx_scale = 0.88f32;
     for k in (1..=depth).rev() {
         let t = k as f32 / depth as f32;
@@ -724,8 +756,8 @@ fn draw_procedural_coin(img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, th: &CoinTheme
             ((th.rim_dark[1] as f32 * 0.68 + th.rim_gold[1] as f32 * 0.32) * sheen * ridge).clamp(0.0, 255.0) as u8,
             ((th.rim_dark[2] as f32 * 0.68 + th.rim_gold[2] as f32 * 0.32) * sheen * ridge).clamp(0.0, 255.0) as u8,
         ];
-        let lx = ocx + dx_dir * k as f32 * 0.86;
-        let ly = ocy + k as f32 * 0.56;
+        let lx = ocx + dx_dir * k as f32 * 0.84;
+        let ly = ocy + k as f32 * 0.54;
         for y in (ly - cr - 2.0) as i32..=(ly + cr + 2.0) as i32 {
             for x in (lx - cr - 2.0) as i32..=(lx + cr + 2.0) as i32 {
                 let d = (((x as f32 - lx) / fx_scale).powi(2) + (y as f32 - ly).powi(2)).sqrt();
@@ -773,7 +805,7 @@ fn draw_procedural_coin(img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, th: &CoinTheme
         }
     }
     let label: String = sym.chars().take(3).collect();
-    let sz = if label.len() <= 2 { 64.0 } else { 48.0 };
+    let sz = if label.len() <= 2 { 60.0 } else { 46.0 };
     let tw = crate::banner_art::measure_smooth_text(&label, sz);
     let tx = (ocx - tw * 0.5).round() as i32;
     let ty = crate::banner_art::cap_center_y(ocy, sz);
@@ -792,10 +824,14 @@ fn fmt_compact_fa_unit(v: f64) -> (String, Option<&'static str>) {
     }
 }
 
-/// Renders a museum-grade `1536×1024` RGB PNG price banner natively in pure Rust (zero new deps).
-/// Composites matte banknote/currency/vault plates behind translucent frosted glass, heavy 3D
-/// Achaemenid palace frames, sculpted 24K Faravahar crest, studio PBR 3D coin medallions,
-/// and razor-sharp `Vazirmatn-Bold` + pre-shaped Persian RTL labels from `ui_atlas.png`.
+/// Renders a v8.1.0 Multi-Era Minimalist Persian Heritage `1536×1024` RGB PNG price banner
+/// natively in pure Rust (zero extra runtime dependencies):
+/// - Celebrates ALL 8 Iranian historical eras (Elamite, Achaemenid, Parthian, Sassanian,
+///   Seljuk-Timurid, Safavid Esfahan, Zand-Qajar Shiraz, and Modern Azadi Tower & Damavand).
+/// - Strictly harmonized 60/30/10 dark-luxury monochromatic palette per currency (zero color clash).
+/// - Calm, spacious 3-zone editorial layout: whisper-thin double gold hairline frame, floating 3D
+///   studio coin (no noisy orbital rings), 1 unified frosted 3-column metrics strip, serene glowing
+///   sparkline chart, and 1 clean minimalist text footer.
 #[allow(dead_code)]
 pub fn render_price_card_png(sym: &str, prices: &[f64], chg: f64) -> Option<Vec<u8>> {
     render_price_card_png_ex(sym, prices, chg, None, None, None, None)
@@ -834,522 +870,415 @@ pub fn render_price_card_png_for_bot(
     bot_user: &str,
 ) -> Option<Vec<u8>> {
     use crate::banner_art::{
-        cap_center_y, coin_sprite, composite_alpha, draw_persian_sprite,
-        draw_persian_sprite_centered, draw_persian_sprite_shadow, draw_smooth_text,
-        draw_smooth_text_shadow, faravahar, fill_rounded_rect_over, fill_rounded_rect_vgrad_over,
-        frame_overlay, measure_smooth_text, sprite_dims, CARD_H, CARD_W, FARAVAHAR_W,
+        bg_plate_harmonized, cap_center_y, coin_sprite, composite_alpha, composite_era_watermark,
+        draw_diamond, draw_persian_sprite, draw_persian_sprite_centered,
+        draw_persian_sprite_shadow, draw_smooth_text, draw_smooth_text_shadow, era_emblem,
+        fill_rounded_rect_over, measure_smooth_text, sprite_dims, CARD_H, CARD_W,
     };
 
     let s_sym = sym.to_uppercase();
     let th = coin_theme(&s_sym);
-    let is_light = !th.is_dark;
     let is_toman = matches!(s_sym.as_str(), "USD" | "USDT" | "GOLD18");
+    let up = chg >= 0.0;
 
-    let ink = if is_light { [18u8, 28, 34] } else { [246u8, 248, 252] };
-    let mut_c = if is_light { [64u8, 82, 88] } else { [182u8, 196, 214] };
-    let gold_hi = if is_light { [156u8, 114, 34] } else { [244u8, 206, 116] };
-    let sh_col = if is_light { [255u8, 255, 255] } else { [4u8, 6, 10] };
-    let sh_a = if is_light { 0.45 } else { 0.55 };
-    let trend_col = if chg < 0.0 {
-        if is_light { [196u8, 36, 58] } else { [255u8, 86, 108] }
-    } else if chg > 0.0 {
-        if is_light { [14u8, 134, 78] } else { [54u8, 224, 146] }
-    } else {
-        gold_hi
-    };
-    let trend_sprite = if chg >= 0.4 {
+    // Harmonized calm semantic & ink tokens (identical to Python v8.1.0)
+    let ink = [246u8, 248, 250];
+    let ink_soft = [214u8, 222, 228];
+    let mut_c = [146u8, 158, 168];
+    let up_col = [98u8, 214, 158];
+    let dn_col = [236u8, 116, 128];
+    let up_bg = [20u8, 56, 44];
+    let dn_bg = [64u8, 24, 34];
+    let trend_col = if up { up_col } else { dn_col };
+    let trend_bg = if up { up_bg } else { dn_bg };
+    let trend_sprite = if chg >= 0.35 {
         "trend_bull"
-    } else if chg <= -0.4 {
+    } else if chg <= -0.35 {
         "trend_bear"
     } else {
         "trend_flat"
     };
 
-    // 1. Full-bleed 1536×1024 matte banknote / bullion / vault plate
-    let mut img = crate::banner_art::bg_plate(&s_sym, th.spot);
+    // ── LAYER 0: Harmoniously Color-Graded Duotone Currency/Banknote Backdrop + Studio Glows ──
+    let mut img = bg_plate_harmonized(&s_sym, th.base, th.acc, th.veil);
 
-    // 2. Main translucent frosted glass card so matte banknote/vault shows unmistakably through!
-    let (card_a_top, card_a_bot) = if is_light { (0.40, 0.54) } else { (0.35, 0.50) };
-    fill_rounded_rect_vgrad_over(
-        &mut img,
-        68.0,
-        64.0,
-        1468.0,
-        960.0,
-        28.0,
-        th.card0,
-        card_a_top,
-        th.card1,
-        card_a_bot,
-        Some((th.border, if is_light { 0.72 } else { 0.62 }, 2.2)),
-    );
-    // Subtle inner antique gold bezel hairline
+    // Subtle atmospheric studio lights behind coin, top era seal, and hero zone
+    let (ocx, ocy) = (228.0f32, 286.0f32);
+    fill_radial_glow(&mut img, ocx, ocy, 250.0, th.acc, 0.17);
+    fill_radial_glow(&mut img, CARD_W as f32 * 0.5, 84.0, 170.0, th.gold, 0.13);
+    fill_radial_glow(&mut img, 1220.0, 290.0, 280.0, th.acc, 0.09);
+
+    // Ultra-subtle 6.5% monochrome architectural watermark of this coin's Persian historical emblem
+    let wm_w = if th.era_key == "faravahar_gold" { 520.0 } else { 420.0 };
+    composite_era_watermark(&mut img, th.era_key, (CARD_W / 2) as i32, 560, wm_w, th.gold, 0.065);
+
+    // ── LAYER 1: Whisper-Thin Royal Double Gold Hairline Frame + 4 Tiny Corner Diamonds ──
     fill_rounded_rect_over(
         &mut img,
-        78.0,
-        74.0,
-        1458.0,
-        950.0,
-        22.0,
+        34.0,
+        30.0,
+        CARD_W as f32 - 34.0,
+        CARD_H as f32 - 30.0,
+        26.0,
         [0, 0, 0],
         0.0,
-        Some((if is_light { [180, 140, 62] } else { [232, 194, 104] }, if is_light { 0.46 } else { 0.34 }, 1.2)),
+        Some((th.gold, 0.36, 1.4)),
     );
+    fill_rounded_rect_over(
+        &mut img,
+        46.0,
+        42.0,
+        CARD_W as f32 - 46.0,
+        CARD_H as f32 - 42.0,
+        20.0,
+        [0, 0, 0],
+        0.0,
+        Some((th.gold, 0.13, 1.0)),
+    );
+    for (cx_d, cy_d) in [
+        (62.0f32, 58.0f32),
+        (CARD_W as f32 - 62.0, 58.0),
+        (62.0, CARD_H as f32 - 58.0),
+        (CARD_W as f32 - 62.0, CARD_H as f32 - 58.0),
+    ] {
+        draw_diamond(&mut img, cx_d, cy_d, 4.8, th.gold, 0.58);
+    }
 
-    // Subtle atmospheric spotlight glow behind hero coin (left quadrant)
-    let (ocx, ocy) = (272.0f32, 326.0f32);
-    fill_radial_glow(&mut img, ocx, ocy, 215.0, th.spot, if is_light { 0.22 } else { 0.28 });
-    fill_radial_glow(&mut img, 1240.0, 290.0, 280.0, th.spot, if is_light { 0.08 } else { 0.14 });
+    // ── LAYER 2: Center-Top Sculpted Persian Historical Era Seal + Balanced Flanking Hairlines ──
+    let era_im = era_emblem(th.era_key);
+    let ew = era_im.width() as f32;
+    let ex_p = ((CARD_W as f32 - ew) * 0.5).round() as i32;
+    let ey_p = if th.era_key == "faravahar_gold" { 48 } else { 44 };
+    fill_radial_glow(
+        &mut img,
+        CARD_W as f32 * 0.5,
+        ey_p as f32 + era_im.height() as f32 * 0.5,
+        (ew * 0.65).max(70.0),
+        th.gold,
+        0.16,
+    );
+    composite_alpha(&mut img, era_im, ex_p, ey_p, 1.0);
 
-    // 3. Heavy 3D Achaemenid architectural frame overlay (columns, bull capitals, merlons, lotus frieze, rosettes)
-    composite_alpha(&mut img, frame_overlay(is_light), 0, 0, 1.0);
+    let w_gap0 = ew * 0.5 + 26.0;
+    let w_gap1 = w_gap0 + 96.0;
+    let mid_x = CARD_W as f32 * 0.5;
+    draw_line_aa(&mut img, mid_x - w_gap1, 86.0, mid_x - w_gap0, 86.0, 1.2, th.gold, 0.25);
+    draw_line_aa(&mut img, mid_x + w_gap0, 86.0, mid_x + w_gap1, 86.0, 1.2, th.gold, 0.25);
 
-    // 4. Sculpted 24K metallic Faravahar crest crowning top bezel (x: 594..942, y: 4..167)
-    let crest_x = (CARD_W as i32 - FARAVAHAR_W as i32) / 2;
-    composite_alpha(&mut img, faravahar(), crest_x, 4, 1.0);
-
-    // 5. Top header pills — kept well clear of Faravahar (x: 594..942) and corner rosettes!
+    // ── LAYER 3: Clean Typographic Top Bar (ZERO heavy pill boxes!) ──
+    let lx = 92.0f32;
+    let rx = CARD_W as f32 - 92.0; // 1444.0
     let jnow = crate::innovations::now_jalali_str();
     let jdate = jnow.split_whitespace().next().unwrap_or("");
     let jtime = jnow.split_whitespace().last().unwrap_or("");
-    let pair_lbl = if is_toman {
-        format!("{}/TOMAN", s_sym)
+    let top_left = if !jdate.is_empty() && !jtime.is_empty() && jdate != jtime {
+        format!("{}  •  {}", jdate, jtime)
+    } else if !jdate.is_empty() {
+        jdate.to_string()
     } else {
-        format!("{}/USD", s_sym)
+        "TEHRAN LIVE".to_string()
     };
-    let top_left_txt = if !jdate.is_empty() && !jtime.is_empty() && jdate != jtime {
-        format!("{}  •  {}", jtime, pair_lbl)
-    } else {
-        pair_lbl.clone()
-    };
-    let tl_sz = 20.0;
-    let tl_w = measure_smooth_text(&top_left_txt, tl_sz);
-    let tl_pill_x1 = (98.0 + tl_w + 42.0).min(526.0);
-    let pill_bg = if is_light { [248, 251, 250] } else { [12, 16, 24] };
-    let pill_fa = if is_light { 0.72 } else { 0.66 };
-    fill_rounded_rect_over(
-        &mut img,
-        98.0,
-        88.0,
-        tl_pill_x1,
-        132.0,
-        22.0,
-        pill_bg,
-        pill_fa,
-        Some((th.border, if is_light { 0.60 } else { 0.48 }, 1.2)),
-    );
-    draw_smooth_text(&mut img, &top_left_txt, 118, cap_center_y(110.0, tl_sz), tl_sz, ink, 0.94);
+    draw_smooth_text(&mut img, &top_left, lx as i32, cap_center_y(86.0, 19.0), 19.0, mut_c, 0.94);
 
-    // Top-right LIVE badge pill ("زنده • ۲۴ ساعته" + emerald live dot)
-    let tr_x0 = 1138.0;
-    let tr_x1 = 1434.0;
-    fill_rounded_rect_over(
-        &mut img,
-        tr_x0,
-        88.0,
-        tr_x1,
-        132.0,
-        22.0,
-        pill_bg,
-        pill_fa,
-        Some((if is_light { [24, 152, 92] } else { [60, 224, 150] }, 0.60, 1.3)),
-    );
-    let live_dot_col = if is_light { [18u8, 154, 92] } else { [56u8, 232, 154] };
-    fill_circle_aa(&mut img, tr_x1 - 28.0, 110.0, 11.0, live_dot_col, 0.28);
-    fill_circle_aa(&mut img, tr_x1 - 28.0, 110.0, 6.2, live_dot_col, 1.0);
-    let _ = draw_persian_sprite_centered(
+    // Right: Calm green live dot + "زنده" + "•" + Iranian Historical Era Persian title
+    fill_circle_aa(&mut img, rx - 5.0, 86.0, 5.2, up_col, 1.0);
+    let era_sc = 0.68f32;
+    let (_, lh_live) = sprite_dims("live_badge", era_sc).unwrap_or((28.0, 18.0));
+    let live_lx = draw_persian_sprite(
         &mut img,
         "live_badge",
-        ((tr_x0 + tr_x1 - 36.0) * 0.5).round() as i32,
-        110,
-        0.92,
-        ink,
+        (rx - 20.0) as i32,
+        (86.0 - lh_live * 0.5).round() as i32,
+        era_sc,
+        th.gold,
+        0.96,
+    )
+    .unwrap_or((rx - 60.0) as i32);
+    let dot_w = measure_smooth_text("•", 18.0);
+    let dot_x = live_lx as f32 - 10.0 - dot_w;
+    draw_smooth_text(&mut img, "•", dot_x.round() as i32, cap_center_y(86.0, 18.0), 18.0, th.gold, 0.82);
+    let (_, era_h) = sprite_dims(th.era_sprite, era_sc).unwrap_or((200.0, 20.0));
+    let _ = draw_persian_sprite(
+        &mut img,
+        th.era_sprite,
+        (dot_x - 10.0).round() as i32,
+        (86.0 - era_h * 0.5).round() as i32,
+        era_sc,
+        th.gold,
         0.96,
     );
 
-    // 6. Left quadrant: Hero 3D studio coin medallion + split tilted orbital rings
-    let (orb_rx, orb_ry) = (176.0f32, 48.0f32);
-    let orb_tilt = if th.tilt >= 0.0 { -0.26f32 } else { 0.26f32 };
-    let orbit_pt = |deg: f32| -> (f32, f32) {
-        let rad = deg.to_radians();
-        let x0 = orb_rx * rad.cos();
-        let y0 = orb_ry * rad.sin();
-        (ocx + x0 * orb_tilt.cos() - y0 * orb_tilt.sin(), ocy + x0 * orb_tilt.sin() + y0 * orb_tilt.cos())
-    };
-    for deg in (180..360).step_by(3) {
-        let p0 = orbit_pt(deg as f32);
-        let p1 = orbit_pt((deg + 3) as f32);
-        draw_line_aa(&mut img, p0.0, p0.1, p1.0, p1.1, 2.8, th.line, if is_light { 0.45 } else { 0.52 });
-    }
-    let bp = orbit_pt(242.0);
-    fill_circle_aa(&mut img, bp.0, bp.1, 6.5, th.rim_gold, 0.90);
-
-    // Grounded contact shadow beneath medallion
-    for y in (ocy as i32 + 104)..(ocy as i32 + 158) {
-        for x in (ocx as i32 - 120)..=(ocx as i32 + 120) {
-            let ex = (x as f32 - ocx) / 108.0;
-            let ey = (y as f32 - (ocy + 130.0)) / 18.0;
+    // ── LAYER 4: Left Floating 3D Studio Metallic Coin (NO orbital rings, silky studio shadow!) ──
+    for y in (ocy as i32 + 78)..(ocy as i32 + 144) {
+        let ey = (y as f32 - (ocy + 111.0)) / 24.0;
+        for x in (ocx as i32 - 134)..=(ocx as i32 + 134) {
+            let ex = (x as f32 - ocx) / 118.0;
             let d = (ex * ex + ey * ey).sqrt();
             if d < 1.0 {
-                blend_px(&mut img, x, y, [0, 0, 0], (1.0 - d).powi(2) * (if is_light { 0.30 } else { 0.46 }));
-                blend_px(&mut img, x, y, th.spot, (1.0 - d).powi(2) * 0.16);
+                let fall = (1.0 - d).powf(2.2);
+                blend_px(&mut img, x, y, [0, 0, 0], fall * 0.44);
             }
         }
     }
-
-    if let Some(sp) = coin_sprite(&s_sym) {
-        let ox = (ocx - sp.width() as f32 * 0.5).round() as i32;
-        let oy = (ocy - sp.height() as f32 * 0.5).round() as i32;
-        composite_alpha(&mut img, sp, ox, oy, 1.0);
+    if let Some(cc) = coin_sprite(&s_sym) {
+        let ox = (ocx - cc.cx_frac * cc.img.width() as f32).round() as i32;
+        let oy = (ocy - cc.cy_frac * cc.img.height() as f32).round() as i32;
+        composite_alpha(&mut img, &cc.img, ox, oy, 1.0);
     } else {
-        draw_procedural_coin(&mut img, &th, ocx, ocy, 108.0, &s_sym);
+        draw_procedural_coin(&mut img, &th, ocx, ocy, 102.0, &s_sym);
     }
 
-    // Front orbital arc + glossy spheres
-    for deg in (0..180).step_by(3) {
-        let p0 = orbit_pt(deg as f32);
-        let p1 = orbit_pt((deg + 3) as f32);
-        draw_line_aa(&mut img, p0.0, p0.1, p1.0, p1.1, 3.2, th.line, 0.90);
-    }
-    for (deg, rad, col) in [(24.0f32, 8.2f32, th.line), (146.0, 6.2, th.rim_gold)] {
-        let fp = orbit_pt(deg);
-        fill_circle_aa(&mut img, fp.0, fp.1, rad + 4.5, col, 0.32);
-        fill_circle_aa(&mut img, fp.0, fp.1, rad, col, 1.0);
-        fill_circle_aa(&mut img, fp.0 - rad * 0.25, fp.1 - rad * 0.28, rad * 0.38, [255, 255, 255], 0.88);
-    }
-
-    // Pair badge pill cleanly centered beneath coin
-    let pb_sz = 19.0;
-    let pb_tw = measure_smooth_text(&pair_lbl, pb_sz);
-    let pb_hw = (pb_tw * 0.5 + 22.0).max(76.0);
-    fill_rounded_rect_over(
-        &mut img,
-        ocx - pb_hw,
-        452.0,
-        ocx + pb_hw,
-        488.0,
-        18.0,
-        pill_bg,
-        if is_light { 0.72 } else { 0.68 },
-        Some((th.border, 0.55, 1.2)),
-    );
-    draw_smooth_text(
-        &mut img,
-        &pair_lbl,
-        (ocx - pb_tw * 0.5).round() as i32,
-        cap_center_y(470.0, pb_sz),
-        pb_sz,
-        gold_hi,
-        0.96,
-    );
-
-    // 7. Right quadrant: RTL Persian title, ticker chip, Persian tag, HUGE price, change & trend badges
-    let rx = 1430;
+    // ── LAYER 5: Right-Aligned Spacious Hero Title, Massive Price & Single Semantic Trend Row ──
+    let rxi = rx as i32;
     let title_key = title_sprite_key(&s_sym);
     let (raw_tw, raw_th) = sprite_dims(title_key, 1.0).unwrap_or((220.0, 56.0));
-    let title_sc = (1.18f32).min(520.0 / raw_tw.max(1.0)).min(70.0 / raw_th.max(1.0));
+    let title_sc = (0.94f32).min(500.0 / raw_tw.max(1.0)).min(54.0 / raw_th.max(1.0));
     let title_h = raw_th * title_sc;
-    let title_y = (206.0 - title_h * 0.5).round() as i32;
-    let title_lx = draw_persian_sprite_shadow(&mut img, title_key, rx, title_y, title_sc, ink, 1.0, sh_col, sh_a, 3)
-        .unwrap_or(rx - 200);
+    let title_y = (192.0 - title_h * 0.5).round() as i32;
+    let title_lx = draw_persian_sprite_shadow(&mut img, title_key, rxi, title_y, title_sc, ink, 1.0, [0, 0, 0], 0.55, 3)
+        .unwrap_or(rxi - 200);
 
-    // Ticker chip neatly left of Persian title
-    let tk_sz = 26.0;
-    let tk_w = measure_smooth_text(&s_sym, tk_sz);
-    let tk_x1 = (title_lx - 20) as f32;
-    let tk_x0 = (tk_x1 - (tk_w + 38.0)).max(496.0);
-    fill_rounded_rect_over(
+    let unit_en = if is_toman { "IRT" } else { "USDT" };
+    let pair_str = format!("{} / {}", s_sym, unit_en);
+    let pair_sz = 19.5;
+    let pair_w = measure_smooth_text(&pair_str, pair_sz);
+    draw_smooth_text(
         &mut img,
-        tk_x0,
-        186.0,
-        tk_x1,
-        228.0,
-        12.0,
-        th.line,
-        if is_light { 0.16 } else { 0.22 },
-        Some((th.border, 0.72, 1.4)),
+        &pair_str,
+        (title_lx as f32 - 22.0 - pair_w).round() as i32,
+        cap_center_y(198.0, pair_sz),
+        pair_sz,
+        mut_c,
+        0.92,
     );
-    let tk_cx = (tk_x0 + tk_x1 - tk_w) * 0.5;
-    draw_smooth_text(&mut img, &s_sym, tk_cx.round() as i32, cap_center_y(207.0, tk_sz), tk_sz, th.line, 1.0);
 
-    // Persian tag sprite + subtle gold divider line
-    let tag_lx = draw_persian_sprite(&mut img, tag_sprite_key(&s_sym), rx, 248, 0.94, gold_hi, 0.96).unwrap_or(rx - 180);
-    let div_x0 = (tag_lx - 180).max(520) as f32;
-    if tag_lx - 18 > div_x0 as i32 {
-        draw_line_aa(&mut img, div_x0, 263.0, (tag_lx - 18) as f32, 263.0, 1.6, th.border, if is_light { 0.50 } else { 0.42 });
-    }
-
-    // HUGE smooth LTR price + unit pill
+    // Massive ultra-crisp hero price + shadowed gold unit label to its left (RTL natural reading!)
     let c_val = cur_price.or_else(|| prices.last().copied()).unwrap_or(0.0);
-    let price_str = if c_val > 0.0 {
-        if is_toman {
-            fmt_num(c_val)
-        } else {
-            format!("${}", fmt_num(c_val))
-        }
+    let price_str = if c_val > 0.0 { fmt_num(c_val) } else { "--".to_string() };
+    let unit_w = if is_toman {
+        sprite_dims("unit_toman", 0.78).map(|(w, _)| w).unwrap_or(72.0)
     } else {
-        "--".to_string()
+        measure_smooth_text("USDT", 25.0)
     };
-    let price_right = if is_toman {
-        let ux = draw_persian_sprite_shadow(&mut img, "unit_toman", rx, 344, 1.02, gold_hi, 0.98, sh_col, sh_a * 0.8, 2)
-            .unwrap_or(rx - 90);
-        ux - 22
+    let max_pw = (rx - 430.0 - unit_w - 28.0).max(260.0);
+    let base_psz = if price_str.len() <= 7 {
+        110.0
+    } else if price_str.len() <= 10 {
+        96.0
+    } else if price_str.len() <= 13 {
+        80.0
     } else {
-        let unit_lbl = "USD";
-        let usz = 26.0;
-        let uw = measure_smooth_text(unit_lbl, usz);
-        let ux0 = rx as f32 - uw - 30.0;
-        fill_rounded_rect_over(
-            &mut img,
-            ux0,
-            344.0,
-            rx as f32,
-            386.0,
-            12.0,
-            pill_bg,
-            0.66,
-            Some((th.border, 0.58, 1.2)),
-        );
-        draw_smooth_text(&mut img, unit_lbl, (ux0 + 15.0).round() as i32, cap_center_y(365.0, usz), usz, gold_hi, 0.96);
-        ux0.round() as i32 - 20
+        66.0
     };
-    let max_pw = (price_right - 486).max(260) as f32;
-    let base_psz = if price_str.len() <= 8 { 92.0 } else if price_str.len() <= 11 { 82.0 } else { 72.0 };
     let est_pw = measure_smooth_text(&price_str, base_psz);
     let psz = if est_pw > max_pw { base_psz * (max_pw / est_pw) } else { base_psz };
     let pw = measure_smooth_text(&price_str, psz);
-    let px = (price_right as f32 - pw).round() as i32;
-    if is_light {
-        // Subtle feathered radial glow behind dark numerals on intricate light banknote art
-        fill_radial_glow(&mut img, px as f32 + pw * 0.5, 348.0, (pw * 0.58).max(160.0), [252, 254, 252], 0.34);
-    }
-    let _ = draw_smooth_text_shadow(&mut img, &price_str, px, cap_center_y(348.0, psz), psz, ink, 1.0, sh_col, if is_light { 0.55 } else { 0.72 }, 4);
+    let price_x = (rx - pw).round() as i32;
+    let _ = draw_smooth_text_shadow(&mut img, &price_str, price_x, cap_center_y(286.0, psz), psz, ink, 1.0, [0, 0, 0], 0.62, 4);
 
-    // Line 4: Right-aligned Change pill + Trend badge pill + optional Spread/Bubble badge
-    let chg_arrow = if chg < 0.0 { "▼ " } else if chg > 0.0 { "▲ " } else { "• " };
-    let chg_str = format!("{}{}{:.2}%", chg_arrow, if chg >= 0.0 { "+" } else { "" }, chg);
-    let chg_sz = 26.0;
+    if is_toman {
+        let (_, uh) = sprite_dims("unit_toman", 0.78).unwrap_or((68.0, 32.0));
+        let _ = draw_persian_sprite_shadow(
+            &mut img,
+            "unit_toman",
+            price_x - 24,
+            (304.0 - uh * 0.5).round() as i32,
+            0.78,
+            th.gold,
+            0.98,
+            [0, 0, 0],
+            0.55,
+            2,
+        );
+    } else {
+        let uw = measure_smooth_text("USDT", 25.0);
+        let _ = draw_smooth_text_shadow(
+            &mut img,
+            "USDT",
+            (price_x as f32 - 24.0 - uw).round() as i32,
+            cap_center_y(306.0, 25.0),
+            25.0,
+            th.gold,
+            0.98,
+            [0, 0, 0],
+            0.55,
+            2,
+        );
+    }
+
+    // Single Clean Trend Row: ONE muted semantic change pill + ONE understated Persian tag
+    let chg_arrow = if up { "▲ " } else { "▼ " };
+    let chg_str = format!("{}{}{:.2}%", chg_arrow, if up { "+" } else { "" }, chg);
+    let chg_sz = 21.0;
     let chg_w = measure_smooth_text(&chg_str, chg_sz);
-    let chg_x1 = rx as f32;
-    let chg_x0 = chg_x1 - (chg_w + 40.0).max(150.0);
+    let pill_w = (chg_w + 46.0).max(134.0);
+    let px0 = rx - pill_w;
     fill_rounded_rect_over(
         &mut img,
-        chg_x0,
-        412.0,
-        chg_x1,
-        460.0,
-        24.0,
-        trend_col,
-        if is_light { 0.17 } else { 0.22 },
-        Some((trend_col, 0.72, 1.5)),
+        px0,
+        366.0,
+        rx,
+        406.0,
+        20.0,
+        trend_bg,
+        0.72,
+        Some((trend_col, 0.48, 1.2)),
     );
     draw_smooth_text(
         &mut img,
         &chg_str,
-        ((chg_x0 + chg_x1 - chg_w) * 0.5).round() as i32,
-        cap_center_y(436.0, chg_sz),
+        ((px0 + rx - chg_w) * 0.5).round() as i32,
+        cap_center_y(386.0, chg_sz),
         chg_sz,
         trend_col,
         1.0,
     );
-
-    let (tr_sw, _) = sprite_dims(trend_sprite, 0.94).unwrap_or((110.0, 26.0));
-    let tr_x1 = chg_x0 - 16.0;
-    let tr_x0 = tr_x1 - (tr_sw + 42.0);
-    fill_rounded_rect_over(
+    let (_, tag_h) = sprite_dims(tag_sprite_key(&s_sym), 0.72).unwrap_or((130.0, 22.0));
+    let _ = draw_persian_sprite(
         &mut img,
-        tr_x0,
-        412.0,
-        tr_x1,
-        460.0,
-        24.0,
-        pill_bg,
-        if is_light { 0.68 } else { 0.64 },
-        Some((th.border, 0.52, 1.2)),
-    );
-    let _ = draw_persian_sprite_centered(
-        &mut img,
-        trend_sprite,
-        ((tr_x0 + tr_x1) * 0.5).round() as i32,
-        436,
+        tag_sprite_key(&s_sym),
+        (px0 - 22.0).round() as i32,
+        (386.0 - tag_h * 0.5).round() as i32,
+        0.72,
+        mut_c,
         0.94,
-        ink,
-        0.96,
     );
 
-    if let Some((et_lbl, et_val)) = extra_tag {
-        let lbl_key = match et_lbl.to_uppercase().as_str() {
-            "VS USDT" => Some("kpi_spread_usdt"),
-            "VS USD" => Some("kpi_spread_usd"),
-            "BUBBLE" => Some("kpi_bubble"),
-            _ => None,
-        };
-        let ex_sz = 21.0;
-        let vw = measure_smooth_text(et_val, ex_sz);
-        let lw = lbl_key.and_then(|k| sprite_dims(k, 0.80)).map(|(w, _)| w).unwrap_or_else(|| measure_smooth_text(et_lbl, 19.0));
-        let ex_x1 = tr_x0 - 16.0;
-        let ex_x0 = (ex_x1 - (lw + vw + 58.0)).max(478.0);
-        if ex_x1 - ex_x0 > lw + vw + 26.0 {
-            fill_rounded_rect_over(
-                &mut img,
-                ex_x0,
-                412.0,
-                ex_x1,
-                460.0,
-                24.0,
-                pill_bg,
-                if is_light { 0.68 } else { 0.64 },
-                Some((th.line, 0.56, 1.2)),
-            );
-            let mut erx = ex_x1.round() as i32 - 22;
-            if let Some(k) = lbl_key {
-                erx = draw_persian_sprite(&mut img, k, erx, 425, 0.80, mut_c, 0.96).unwrap_or(erx) - 12;
-            } else {
-                let lw0 = measure_smooth_text(et_lbl, 19.0);
-                draw_smooth_text(&mut img, et_lbl, erx - lw0.round() as i32, cap_center_y(436.0, 19.0), 19.0, mut_c, 0.96);
-                erx -= lw0.round() as i32 + 12;
-            }
-            draw_smooth_text(&mut img, et_val, erx - vw.round() as i32, cap_center_y(436.0, ex_sz), ex_sz, th.line, 1.0);
-        }
-    }
-
-    // 8. Chart & KPI data prep
+    // ── Chart & KPI data prep ──
     let pts: Vec<f64> = if prices.len() >= 4 {
         prices.to_vec()
     } else {
         (0..24)
-            .map(|i| 100.0 + (i as f64 / 3.2).sin() * 4.5 + if chg >= 0.0 { i as f64 * 0.55 } else { -(i as f64) * 0.55 })
+            .map(|i| {
+                let base_v = if c_val > 0.0 { c_val } else { 100.0 };
+                let wave = (i as f64 / 3.4).sin() * 0.0045;
+                let drift = if up { (i as f64 - 23.0) * 0.0005 } else { (23.0 - i as f64) * 0.0005 };
+                base_v * (1.0 + wave + drift)
+            })
             .collect()
     };
     let min_p = low_p.filter(|v| *v > 0.0).unwrap_or_else(|| pts.iter().cloned().fold(f64::INFINITY, f64::min));
     let max_p = high_p.filter(|v| *v > 0.0).unwrap_or_else(|| pts.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
-    let span = (max_p - min_p).max(1e-9);
-    let last_p = cur_price.filter(|v| *v > 0.0).unwrap_or_else(|| pts.last().copied().unwrap_or(min_p));
-    let pos = ((last_p - min_p) / span).clamp(0.0, 1.0) as f32;
+    let hi_txt = fmt_num(max_p);
+    let lo_txt = fmt_num(min_p);
 
-    // 9. Three crisp frosted KPI tiles (RTL order: Right = 0, Center = 1, Left = 2)
-    let kpi_bg = if is_light { [248, 252, 250] } else { [11, 15, 22] };
-    let kpi_a = if is_light { 0.68 } else { 0.58 };
-    let tile_rects = [(1004.0f32, 1434.0f32), (550.0, 980.0), (96.0, 526.0)];
-    let hi_txt = if is_toman { fmt_num(max_p) } else { format!("${}", fmt_num(max_p)) };
-    let lo_txt = if is_toman { fmt_num(min_p) } else { format!("${}", fmt_num(min_p)) };
-    let hi_col = if is_light { [14u8, 134, 78] } else { [62u8, 228, 152] };
-    let lo_col = if is_light { [196u8, 36, 58] } else { [255u8, 96, 118] };
+    // ── LAYER 6: ONE Unified Frosted 3-Column Metrics Strip (x=92..1444, y=444..548) ──
+    let (my0, my1) = (444.0f32, 548.0f32);
+    fill_rounded_rect_over(
+        &mut img,
+        lx,
+        my0,
+        rx,
+        my1,
+        20.0,
+        th.surf,
+        0.74,
+        Some((th.gold, 0.28, 1.2)),
+    );
+    // Whisper-thin top metallic gold highlight hairline
+    draw_line_aa(&mut img, lx + 28.0, my0 + 1.5, rx - 28.0, my0 + 1.5, 1.2, th.gold, 0.38);
 
-    let draw_kpi_tile = |canvas: &mut RgbaImage, idx: usize, lbl_key: &str, val_txt: &str, val_col: [u8; 3], val_sprite: Option<&str>| {
-        let (x0, x1) = tile_rects[idx];
-        fill_rounded_rect_over(
-            canvas,
-            x0,
-            504.0,
-            x1,
-            606.0,
-            20.0,
-            kpi_bg,
-            kpi_a,
-            Some((th.border, if is_light { 0.56 } else { 0.44 }, 1.4)),
-        );
-        // Thin top metallic sheen bar
-        draw_line_aa(canvas, x0 + 26.0, 506.5, x1 - 26.0, 506.5, 1.5, gold_hi, if is_light { 0.42 } else { 0.36 });
-        let _ = draw_persian_sprite(canvas, lbl_key, x1 as i32 - 26, 522, 0.88, mut_c, 0.96);
+    let col_w = (rx - lx) / 3.0;
+    for i in 1..3 {
+        let sx = lx + col_w * i as f32;
+        draw_line_aa(&mut img, sx, my0 + 22.0, sx, my1 - 22.0, 1.1, th.gold, 0.18);
+    }
+
+    let draw_metric_col = |canvas: &mut RgbaImage, idx: usize, lbl_key: &str, val_txt: &str, val_col: [u8; 3], val_sprite: Option<&str>| {
+        let cx_m = (lx + col_w * idx as f32 + col_w * 0.5).round() as i32;
+        let _ = draw_persian_sprite_centered(canvas, lbl_key, cx_m, 472, 0.72, mut_c, 0.94);
         if let Some(sk) = val_sprite {
-            let _ = draw_persian_sprite(canvas, sk, x1 as i32 - 26, 558, 1.05, val_col, 1.0);
-            let pct_s = format!("{:.0}%", pos * 100.0);
-            draw_smooth_text(canvas, &pct_s, x0 as i32 + 26, cap_center_y(572.0, 26.0), 26.0, mut_c, 0.94);
+            let _ = draw_persian_sprite_centered(canvas, sk, cx_m, 514, 0.94, val_col, 1.0);
         } else {
-            let max_vw = x1 - x0 - 52.0;
-            let base_vs = 34.0;
+            let max_vw = col_w - 42.0;
+            let base_vs = if val_txt.len() <= 12 { 30.0 } else { 25.0 };
             let est = measure_smooth_text(val_txt, base_vs);
             let vs = if est > max_vw { base_vs * (max_vw / est) } else { base_vs };
             let vw = measure_smooth_text(val_txt, vs);
-            draw_smooth_text(canvas, val_txt, (x1 - 26.0 - vw).round() as i32, cap_center_y(574.0, vs), vs, val_col, 1.0);
+            draw_smooth_text(canvas, val_txt, (cx_m as f32 - vw * 0.5).round() as i32, cap_center_y(515.0, vs), vs, val_col, 1.0);
         }
     };
 
     match s_sym.as_str() {
         "USD" => {
             if let Some((_, val)) = extra_tag {
-                let sp_col = if val.starts_with('-') { lo_col } else { hi_col };
-                draw_kpi_tile(&mut img, 0, "kpi_spread_usdt", val, sp_col, None);
+                let sp_col = if val.starts_with('-') { up_col } else { dn_col };
+                draw_metric_col(&mut img, 0, "kpi_spread_usdt", val, sp_col, None);
             } else {
-                draw_kpi_tile(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
+                draw_metric_col(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
             }
-            draw_kpi_tile(&mut img, 1, "kpi_high", &hi_txt, hi_col, None);
-            draw_kpi_tile(&mut img, 2, "kpi_low", &lo_txt, lo_col, None);
+            draw_metric_col(&mut img, 1, "kpi_low", &lo_txt, ink, None);
+            draw_metric_col(&mut img, 2, "kpi_high", &hi_txt, ink, None);
         }
         "USDT" => {
             if let Some((_, val)) = extra_tag {
-                let sp_col = if val.starts_with('-') { lo_col } else { hi_col };
-                draw_kpi_tile(&mut img, 0, "kpi_spread_usd", val, sp_col, None);
+                let sp_col = if val.starts_with('-') { dn_col } else { up_col };
+                draw_metric_col(&mut img, 0, "kpi_spread_usd", val, sp_col, None);
             } else {
-                draw_kpi_tile(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
+                draw_metric_col(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
             }
-            draw_kpi_tile(&mut img, 1, "kpi_high", &hi_txt, hi_col, None);
-            draw_kpi_tile(&mut img, 2, "kpi_low", &lo_txt, lo_col, None);
+            draw_metric_col(&mut img, 1, "kpi_low", &lo_txt, ink, None);
+            draw_metric_col(&mut img, 2, "kpi_high", &hi_txt, ink, None);
         }
         "GOLD18" => {
             if let Some((_, val)) = extra_tag {
-                let bu_col = if val.starts_with('-') { hi_col } else { gold_hi };
-                draw_kpi_tile(&mut img, 0, "kpi_bubble", val, bu_col, None);
+                let bu_col = if val.starts_with('-') { up_col } else { dn_col };
+                draw_metric_col(&mut img, 0, "kpi_bubble", val, bu_col, None);
             } else {
-                draw_kpi_tile(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
+                draw_metric_col(&mut img, 0, "kpi_trend", "", trend_col, Some(trend_sprite));
             }
+            draw_metric_col(&mut img, 1, "kpi_low", &lo_txt, th.gold, None);
             let mesghal = if c_val > 0.0 { fmt_num(c_val * 4.3318) } else { "--".to_string() };
-            draw_kpi_tile(&mut img, 1, "kpi_mesghal", &mesghal, gold_hi, None);
-            draw_kpi_tile(&mut img, 2, "kpi_trend", "", trend_col, Some(trend_sprite));
+            draw_metric_col(&mut img, 2, "kpi_mesghal", &mesghal, ink, None);
         }
         _ => {
-            draw_kpi_tile(&mut img, 0, "kpi_high", &hi_txt, hi_col, None);
-            draw_kpi_tile(&mut img, 1, "kpi_low", &lo_txt, lo_col, None);
-            draw_kpi_tile(&mut img, 2, "kpi_trend", "", trend_col, Some(trend_sprite));
+            draw_metric_col(&mut img, 0, "kpi_low", &lo_txt, ink, None);
+            draw_metric_col(&mut img, 1, "kpi_high", &hi_txt, ink, None);
+            draw_metric_col(&mut img, 2, "kpi_trend", "", ink_soft, Some(trend_sprite));
         }
     }
 
-    // 10. Frosted 24H range bar + glowing Catmull-Rom area chart panel
+    // ── LAYER 7: ONE Calm, Spacious Sparkline Chart Panel (x=92..1444, y=580..896) ──
+    let (cy0, cy1) = (580.0f32, 896.0f32);
     fill_rounded_rect_over(
         &mut img,
-        96.0,
-        624.0,
-        1434.0,
-        850.0,
+        lx,
+        cy0,
+        rx,
+        cy1,
         22.0,
-        kpi_bg,
-        if is_light { 0.68 } else { 0.60 },
-        Some((th.border, if is_light { 0.56 } else { 0.44 }, 1.4)),
+        th.surf,
+        0.70,
+        Some((th.gold, 0.25, 1.2)),
     );
 
-    // 24H Range gauge row (y: 654)
-    let r_lx = draw_persian_sprite(&mut img, "range_24h", 1408, 640, 0.90, mut_c, 0.96).unwrap_or(1284);
-    let bx0 = 204.0f32;
-    let bx1 = (r_lx - 26) as f32;
-    let by = 654.0f32;
-    let track_col = if is_light { [186u8, 200, 208] } else { [66u8, 78, 98] };
-    draw_line_aa(&mut img, bx0, by, bx1, by, 8.0, track_col, 0.62);
-    let fx_end = bx0 + (bx1 - bx0) * pos.max(0.02);
-    draw_line_aa(&mut img, bx0, by, fx_end, by, 8.0, th.line, 0.96);
-    fill_circle_aa(&mut img, fx_end, by, 13.0, th.line, 0.34);
-    fill_circle_aa(&mut img, fx_end, by, 7.6, [255, 255, 255], 1.0);
-    fill_circle_aa(&mut img, fx_end, by, 4.4, th.line, 1.0);
-    let pct_lbl = format!("{:.0}%", pos * 100.0);
-    draw_smooth_text(&mut img, &pct_lbl, 126, cap_center_y(654.0, 23.0), 23.0, th.line, 1.0);
-
-    // Chart grid + Catmull-Rom curve
-    let (gx0, gy0, gx1, gy1) = (128.0f32, 684.0f32, 1400.0f32, 834.0f32);
+    let (gx0, gy0, gx1, gy1) = (lx + 34.0, cy0 + 42.0, rx - 178.0, cy1 - 64.0);
     let gw = gx1 - gx0;
     let gh = gy1 - gy0;
-    let grid_col = if is_light { [92u8, 118, 126] } else { [255u8, 255, 255] };
-    for step in 0..=4 {
-        let yy = gy0 + gh * step as f32 / 4.0;
-        let mut dx = gx0;
-        while dx < gx1 {
-            draw_line_aa(&mut img, dx, yy, (dx + 8.0).min(gx1), yy, 1.1, grid_col, if is_light { 0.16 } else { 0.11 });
-            dx += 18.0;
-        }
-    }
 
     let c_min = pts.iter().cloned().fold(f64::INFINITY, f64::min);
     let c_max = pts.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let c_span = (c_max - c_min).max(1e-9);
+    let raw_span = (c_max - c_min).max(1e-9);
+    let padv = raw_span * 0.14;
+    let mn2 = c_min - padv;
+    let mx2 = c_max + padv;
+    let span2 = (mx2 - mn2).max(1e-9);
+
+    // Only 3 quiet horizontal dotted gridlines + calm right-aligned price labels
+    for step in 0..3 {
+        let frac = step as f32 / 2.0;
+        let yy = gy0 + gh * frac;
+        let mut dx = gx0;
+        while dx < gx1 + 12.0 {
+            draw_line_aa(&mut img, dx, yy, (dx + 5.0).min(gx1 + 12.0), yy, 1.0, [255, 255, 255], 0.10);
+            dx += 14.0;
+        }
+        let val_l = mx2 - span2 * frac as f64;
+        let lab = if is_toman { fmt_num(val_l) } else { format!("${}", fmt_num(val_l)) };
+        let lw = measure_smooth_text(&lab, 16.5);
+        draw_smooth_text(&mut img, &lab, (rx - 28.0 - lw).round() as i32, cap_center_y(yy, 16.5), 16.5, mut_c, 0.90);
+    }
+
     let sample_at = |t: f32| -> f32 {
         let fidx = t * (pts.len() - 1) as f32;
         let i1 = fidx.floor() as usize;
@@ -1361,8 +1290,8 @@ pub fn render_price_card_png_for_bot(
         let u2 = u * u;
         let u3 = u2 * u;
         let v = 0.5 * ((2.0 * p1) + (-p0 + p2) * u as f64 + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 as f64 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3 as f64);
-        let norm = ((v - c_min) / c_span).clamp(-0.06, 1.06) as f32;
-        gy1 - 14.0 - norm * (gh - 28.0)
+        let norm = ((v - mn2) / span2).clamp(0.0, 1.0) as f32;
+        gy1 - norm * gh
     };
 
     let mut prev = (gx0, sample_at(0.0));
@@ -1374,149 +1303,97 @@ pub fn render_price_card_png_for_bot(
         for fill_x in xi..(xi + step_x).min(gx1 as i32 + 1) {
             for yi in (py.max(gy0) as i32)..=(gy1 as i32) {
                 let fade = 1.0 - (yi as f32 - py).max(0.0) / (gy1 - py).max(1.0);
-                blend_px(&mut img, fill_x, yi, th.spot, (if is_light { 0.22 } else { 0.30 }) * fade.powf(1.45));
+                blend_px(&mut img, fill_x, yi, th.acc, 0.28 * fade.powf(1.65));
             }
         }
-        draw_line_aa(&mut img, prev.0, prev.1, xi as f32, py, 9.5, th.line, if is_light { 0.14 } else { 0.22 });
-        draw_line_aa(&mut img, prev.0, prev.1, xi as f32, py, 3.6, th.line, 1.0);
-        if th.is_dark {
-            draw_line_aa(&mut img, prev.0, prev.1, xi as f32, py, 1.2, [255, 255, 255], 0.58);
-        }
+        draw_line_aa(&mut img, prev.0, prev.1, xi as f32, py, 8.8, th.acc, 0.22);
+        draw_line_aa(&mut img, prev.0, prev.1, xi as f32, py, 3.6, th.acc, 1.0);
         prev = (xi as f32, py);
         xi += step_x;
     }
 
-    // Min & Max point markers on the curve
-    let (mut min_i, mut max_i) = (0usize, 0usize);
-    for (i, v) in pts.iter().enumerate() {
-        if *v < pts[min_i] { min_i = i; }
-        if *v > pts[max_i] { max_i = i; }
-    }
-    let pt_xy = |idx: usize| -> (f32, f32) {
-        let t = idx as f32 / (pts.len() - 1).max(1) as f32;
-        (gx0 + gw * t, sample_at(t))
-    };
-    let (mx, my) = pt_xy(max_i);
-    fill_circle_aa(&mut img, mx, my, 5.5, hi_col, 1.0);
-    fill_circle_aa(&mut img, mx, my, 2.5, [255, 255, 255], 0.95);
-    let (lx_min, ly_min) = pt_xy(min_i);
-    fill_circle_aa(&mut img, lx_min, ly_min, 5.5, lo_col, 1.0);
-    fill_circle_aa(&mut img, lx_min, ly_min, 2.5, [255, 255, 255], 0.95);
-
-    // Live vertical guide + pulsing beacon dot at right endpoint
+    // Single serene live beacon at right tip (no extra clutter dots along the curve!)
     let (ex, ey) = (gx1, sample_at(1.0));
-    let mut yy = ey + 12.0;
-    while yy < gy1 {
-        draw_line_aa(&mut img, ex, yy, ex, (yy + 5.0).min(gy1), 1.8, th.line, 0.72);
-        yy += 11.0;
+    fill_circle_aa(&mut img, ex, ey, 19.0, th.acc, 0.28);
+    fill_circle_aa(&mut img, ex, ey, 9.5, [255, 255, 255], 1.0);
+    fill_circle_aa(&mut img, ex, ey, 5.6, th.acc, 1.0);
+
+    // Minimal X-axis labels
+    for (frac, lbl) in [(0.0f32, "-24h"), (0.33, "-16h"), (0.66, "-8h")] {
+        let xx = gx0 + gw * frac;
+        let lw = measure_smooth_text(lbl, 15.5);
+        let tx = if frac == 0.0 { xx } else { xx - lw * 0.5 };
+        draw_smooth_text(&mut img, lbl, tx.round() as i32, cap_center_y(gy1 + 30.0, 15.5), 15.5, mut_c, 0.88);
     }
-    fill_circle_aa(&mut img, ex, ey, 19.0, th.line, 0.26);
-    fill_circle_aa(&mut img, ex, ey, 10.0, [255, 255, 255], 1.0);
-    fill_circle_aa(&mut img, ex, ey, 6.0, th.line, 1.0);
+    let now_w = measure_smooth_text("LIVE", 15.5);
+    draw_smooth_text(&mut img, "LIVE", (gx1 - now_w * 0.5).round() as i32, cap_center_y(gy1 + 30.0, 15.5), 15.5, th.acc, 0.96);
 
-    // 11. Dedicated Persian quick-convert frosted strip (y: 862..904)
-    fill_rounded_rect_over(
-        &mut img,
-        96.0,
-        862.0,
-        1434.0,
-        904.0,
-        14.0,
-        kpi_bg,
-        if is_light { 0.66 } else { 0.56 },
-        Some((th.border, if is_light { 0.44 } else { 0.34 }, 1.1)),
-    );
-    let mut crx = draw_persian_sprite(&mut img, "quick_label", 1408, 872, 0.84, gold_hi, 0.98).unwrap_or(1300) - 22;
-    let qsz = 21.0;
-    let qy = cap_center_y(883.0, qsz);
-    let draw_q_num = |canvas: &mut RgbaImage, rx_p: &mut i32, txt: &str, col: [u8; 3]| {
-        let tw = measure_smooth_text(txt, qsz).round() as i32;
-        draw_smooth_text(canvas, txt, *rx_p - tw, qy, qsz, col, 0.98);
-        *rx_p -= tw + 10;
-    };
-    let draw_q_spr = |canvas: &mut RgbaImage, rx_p: &mut i32, key: &str, col: [u8; 3]| {
-        if let Some(lx) = draw_persian_sprite(canvas, key, *rx_p, 873, 0.82, col, 0.96) {
-            *rx_p = lx - 10;
-        }
-    };
+    // ── LAYER 8: Refined Minimalist 1-Line Footer (y = 936, ZERO bottom boxes!) ──
+    let fy_mid = 936.0f32;
+    let fsz = 17.5f32;
+    let fy = cap_center_y(fy_mid, fsz);
 
-    if matches!(s_sym.as_str(), "USD" | "USDT") && c_val > 0.0 {
-        for (i, qty) in [100.0f64, 500.0].iter().enumerate() {
-            if i > 0 {
-                draw_q_num(&mut img, &mut crx, "•", mut_c);
-            }
-            draw_q_num(&mut img, &mut crx, &format!("{:.0}", qty), ink);
-            if s_sym == "USD" {
-                draw_q_spr(&mut img, &mut crx, "word_dollar", mut_c);
-            } else {
-                draw_q_num(&mut img, &mut crx, "USDT", mut_c);
-            }
-            draw_q_num(&mut img, &mut crx, "=", gold_hi);
-            let (cn, u_opt) = fmt_compact_fa_unit(c_val * qty);
-            draw_q_num(&mut img, &mut crx, &cn, th.line);
-            if let Some(uk) = u_opt {
-                draw_q_spr(&mut img, &mut crx, uk, mut_c);
-            } else {
-                draw_q_spr(&mut img, &mut crx, "unit_toman", mut_c);
-            }
-        }
-    } else if s_sym == "GOLD18" && c_val > 0.0 {
-        let items = [(1.0f64, "word_mesghal", 4.3318), (10.0f64, "word_gram", 1.0)];
-        for (i, (qty, wk, mult)) in items.iter().enumerate() {
-            if i > 0 {
-                draw_q_num(&mut img, &mut crx, "•", mut_c);
-            }
-            draw_q_num(&mut img, &mut crx, &format!("{:.0}", qty), ink);
-            draw_q_spr(&mut img, &mut crx, wk, mut_c);
-            draw_q_num(&mut img, &mut crx, "=", gold_hi);
-            let (cn, u_opt) = fmt_compact_fa_unit(c_val * qty * mult);
-            draw_q_num(&mut img, &mut crx, &cn, th.line);
-            if let Some(uk) = u_opt {
-                draw_q_spr(&mut img, &mut crx, uk, mut_c);
-            }
-        }
-    } else if c_val > 0.0 {
-        let fmt_q = |u: f64| -> String {
-            let q = u / c_val;
-            if q >= 100.0 {
+    // Left: single quiet quick-convert equivalence
+    if c_val > 0.0 {
+        let q_left = if matches!(s_sym.as_str(), "USD" | "USDT") {
+            let (cn, u_opt) = fmt_compact_fa_unit(c_val * 100.0);
+            let suf = match u_opt {
+                Some("word_billion") => "B",
+                Some("word_million") => "M",
+                _ => "",
+            };
+            format!("100 {} = {}{} IRT", s_sym, cn, suf)
+        } else if s_sym == "GOLD18" {
+            let (cn, u_opt) = fmt_compact_fa_unit(c_val * 4.3318);
+            let suf = match u_opt {
+                Some("word_billion") => "B",
+                Some("word_million") => "M",
+                _ => "",
+            };
+            format!("1 Mesghal = {}{} IRT", cn, suf)
+        } else {
+            let q = 100.0 / c_val;
+            let qs = if q >= 100.0 {
                 format!("{:.0}", q)
             } else if q >= 10.0 {
                 format!("{:.1}", q)
             } else if q >= 1.0 {
                 format!("{:.2}", q)
-            } else if q >= 0.01 {
-                format!("{:.4}", q)
             } else {
-                format!("{:.5}", q)
-            }
+                format!("{:.4}", q)
+            };
+            format!("$100 = {} {}", qs, s_sym)
         };
-        let eq1 = format!("$100 = {} {}", fmt_q(100.0), s_sym);
-        let eq2 = format!("$1,000 = {} {}", fmt_q(1000.0), s_sym);
-        draw_q_num(&mut img, &mut crx, &eq1, th.line);
-        draw_q_num(&mut img, &mut crx, "•", mut_c);
-        draw_q_num(&mut img, &mut crx, &eq2, ink);
+        draw_smooth_text(&mut img, &q_left, lx as i32, fy, fsz, mut_c, 0.90);
     }
 
-    // 12. Clean footer inside safe margin (y: 914..948): Jalali left | @bot_user center | cmd_prefix + SYM right
+    // Center: Bot handle in soft antique gold
     let raw_bu = bot_user.trim().trim_start_matches('@');
     let bot_handle = if raw_bu.is_empty() {
         format!("@{}", crate::config::BOT1_USERNAME)
     } else {
         format!("@{}", raw_bu)
     };
-    let fsz = 20.0;
-    let fy = cap_center_y(930.0, fsz);
-    let j_lbl = if jdate.is_empty() { "TEHRAN" } else { jdate };
-    draw_smooth_text(&mut img, j_lbl, 112, fy, fsz, mut_c, 0.94);
+    let bsz = 19.5f32;
+    let bw = measure_smooth_text(&bot_handle, bsz);
+    draw_smooth_text(&mut img, &bot_handle, (CARD_W as f32 * 0.5 - bw * 0.5).round() as i32, cap_center_y(fy_mid, bsz), bsz, th.gold, 0.96);
 
-    let bw = measure_smooth_text(&bot_handle, fsz);
-    draw_smooth_text(&mut img, &bot_handle, (CARD_W as f32 * 0.5 - bw * 0.5).round() as i32, fy, fsz, ink, 0.94);
+    // Right: Quiet command hint ("دستور: قیمت" + SYM)
+    let (_, cmd_h) = sprite_dims("cmd_prefix", 0.68).unwrap_or((90.0, 20.0));
+    let cmd_lx = draw_persian_sprite(
+        &mut img,
+        "cmd_prefix",
+        rxi,
+        (fy_mid - cmd_h * 0.5).round() as i32,
+        0.68,
+        mut_c,
+        0.90,
+    )
+    .unwrap_or(rxi - 110);
+    let sym_w = measure_smooth_text(&s_sym, fsz);
+    draw_smooth_text(&mut img, &s_sym, (cmd_lx as f32 - 8.0 - sym_w).round() as i32, fy, fsz, th.gold, 0.92);
 
-    let cmd_lx = draw_persian_sprite(&mut img, "cmd_prefix", 1422, 914, 0.84, mut_c, 0.96).unwrap_or(1260);
-    let sym_w = measure_smooth_text(&s_sym, fsz).round() as i32;
-    draw_smooth_text(&mut img, &s_sym, cmd_lx - 10 - sym_w, fy, fsz, gold_hi, 0.98);
-
-    // Encode crisp 24-bit RGB PNG (smaller & faster than RGBA)
+    // Encode crisp 24-bit RGB PNG
     let mut buf = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(img)
         .into_rgb8()
@@ -1672,42 +1549,57 @@ mod tests {
         assert!(sb.intrinsic > 0.0);
         assert_eq!(sb.bubble_toman, sb.gold18 - sb.intrinsic);
 
-        // Theme distinctness checks: USD (light) vs USDT (dark), PAXG (lapis) vs GOLD18 (saffron)
+        // Multi-Era Persian Heritage theme distinctness checks across all 8 Iranian historical eras
         let t_usd = coin_theme("USD");
         let t_usdt = coin_theme("USDT");
-        assert!(!t_usd.is_dark && t_usdt.is_dark);
+        assert_ne!(t_usd.era_key, t_usdt.era_key);
+        assert_ne!(t_usd.base, t_usdt.base);
+        assert_ne!(t_usd.acc, t_usdt.acc);
         let t_gold = coin_theme("GOLD18");
         let t_paxg = coin_theme("PAXG");
-        assert_ne!(t_gold.card0, t_paxg.card0);
-        assert_ne!(t_gold.spot, t_paxg.spot);
+        assert_ne!(t_gold.era_key, t_paxg.era_key);
+        assert_ne!(t_gold.base, t_paxg.base);
+        assert_ne!(t_gold.surf, t_paxg.surf);
         assert_ne!(t_gold.coin_face, t_paxg.coin_face);
-        assert_ne!(t_gold.border, t_paxg.border);
-        assert_ne!(t_gold.line, t_paxg.line);
+        assert_ne!(t_gold.acc, t_paxg.acc);
+        // Verify all 8 Iranian historical eras appear across the 8 primary currencies
+        let primary_eras: std::collections::HashSet<&str> =
+            ["USD", "USDT", "GOLD18", "PAXG", "BTC", "ETH", "SOL", "TON"]
+                .iter()
+                .map(|s| coin_theme(s).era_key)
+                .collect();
+        assert_eq!(primary_eras.len(), 8, "all 8 Iranian historical eras must be represented!");
 
         let mut seen = std::collections::HashSet::new();
         for (sym, cur, chg) in [
-            ("USD", 82_800.0, 1.97),
-            ("USDT", 85_000.0, 1.80),
-            ("GOLD18", 4_920_000.0, 4.46),
-            ("PAXG", 2_742.50, 1.24),
-            ("BTC", 96_842.5, 5.95),
-            ("ETH", 3_318.2, -4.65),
-            ("SOL", 229.45, 12.48),
-            ("TON", 6.22, 6.87),
+            ("USD", 86_450.0, 1.42),
+            ("USDT", 87_470.0, 0.95),
+            ("GOLD18", 6_485_000.0, 2.34),
+            ("PAXG", 2_742.50, 0.84),
+            ("BTC", 96_420.0, 3.18),
+            ("ETH", 3_428.5, -1.26),
+            ("SOL", 214.80, 4.65),
+            ("TON", 5.84, -0.68),
             ("BNB", 698.40, 2.15),
             ("TRX", 0.2374, -1.49),
             ("DOGE", 0.3842, 7.62),
             ("XRP", 2.4180, -2.35),
             ("ADA", 1.0840, 3.12),
         ] {
-            let pts = [cur * 0.96, cur * 0.975, cur * 0.968, cur * 0.985, cur * 0.992, cur];
+            let pts: Vec<f64> = (0..24)
+                .map(|i| {
+                    let wave = (i as f64 * 0.55).sin() * cur * 0.008;
+                    let drift = (i as f64 - 23.0) * cur * if chg >= 0.0 { 0.0012 } else { -0.0008 };
+                    (cur + drift + wave).max(cur * 0.5)
+                })
+                .collect();
             let extra = match sym {
-                "USD" => Some(("VS USDT", "+2.65%")),
-                "USDT" => Some(("VS USD", "+2.65%")),
-                "GOLD18" => Some(("BUBBLE", "+11.4%")),
+                "USD" => Some(("VS USDT", "+1.18%")),
+                "USDT" => Some(("VS USD", "+1.18%")),
+                "GOLD18" => Some(("BUBBLE", "+2.85%")),
                 _ => None,
             };
-            let png = render_price_card_png_ex(sym, &pts, chg, Some(cur), Some(cur * 1.005), Some(cur * 0.955), extra).unwrap();
+            let png = render_price_card_png_ex(sym, &pts, chg, Some(cur), Some(cur * 1.012), Some(cur * 0.975), extra).unwrap();
             assert!(png.starts_with(b"\x89PNG"));
             assert!(png.len() > 80_000, "{} card too small: {}", sym, png.len());
             let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
@@ -1717,7 +1609,7 @@ mod tests {
             assert!(seen.insert(png.clone()), "{} card collided with another coin!", sym);
             if let Ok(dir) = std::env::var("DUMP_CARDS_DIR") {
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(format!("{}/{}.png", dir, sym), &png);
+                let _ = std::fs::write(format!("{}/rs_{}.png", dir, sym), &png);
             }
         }
 
@@ -1727,7 +1619,7 @@ mod tests {
         let bot2 = render_price_card_png_for_bot("USD", &sample_pts, 1.5, Some(82_800.0), Some(83_100.0), Some(79_900.0), None, "Amirtools_app").unwrap();
         assert_ne!(bot1, bot2, "bot_user footer handle did not change rendered PNG!");
         if let Ok(dir) = std::env::var("DUMP_CARDS_DIR") {
-            let _ = std::fs::write(format!("{}/USD_bot2.png", dir), &bot2);
+            let _ = std::fs::write(format!("{}/rs_USD_bot2.png", dir), &bot2);
         }
     }
 }
