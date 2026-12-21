@@ -15,6 +15,7 @@ Amir Tools is an enterprise-grade Telegram Multi-Agent Swarm and Utility Bot bui
 - **`host_bot_engine.py`**: Complete uncompiled source code (16,000+ lines). Contains all bot handlers, the Hermes multi-agent swarm, database sync, and media pipelines.
 - **`make_encrypted_engine.py`**: Compiles and compresses `host_bot_engine.py` into `compiled_engine.py` for cloud runtime efficiency and bytecode protection.
 - **`amir-tools-runner/app.py`**: The production engine executed on Ubuntu GitHub Actions runners.
+- **`src/` + `Cargo.toml` + [`RUST_REWRITE_HANDOVER.md`](./RUST_REWRITE_HANDOVER.md)**: Modular native **Rust v7.0** rewrite (`amir_tools_bot`, SQLite + Neon HTTPS multi-DB failover + Cloudflare D1 + Bot 1/2 + auto temp ghost-ban anti-spam + redesigned per-coin cards + innovations). Keep pushing Rust updates/builds to GitHub alongside live `app.py` until full parity cutover is approved.
 - **`.github/workflows/runner.yml`**: 24/7 CI/CD runner workflow featuring a 30-minute watchdog, zero-downtime auto-relay, and automated handover.
 
 ### Triple-Database Synchronization

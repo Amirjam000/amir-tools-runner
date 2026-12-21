@@ -1,8 +1,8 @@
 [package]
 name = "amir_tools_bot"
-version = "6.0.0"
+version = "7.0.0"
 edition = "2021"
-description = "Amir Tools Telegram bot - native Rust port (yt-dlp downloads, web file agent, AI chat, admin & group tools)"
+description = "Amir Tools Telegram bot - complete modular native Rust v7.0 edition (SQLite + Neon/D1 multi-DB failover, Bot 1/2, cluster leader, anti-spam ghost-ban, per-coin custom cards, core AI agent, yt-dlp, group v2, games, admin)"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -15,10 +15,16 @@ regex = "1"
 scraper = "0.20"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rand = "0.8"
+url = "2"
 urlencoding = "2"
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
 futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
 qrcode = { version = "0.14", default-features = false, features = ["image"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 opt-level = 3

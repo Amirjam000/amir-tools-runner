@@ -1,2286 +1,956 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — 100% NATIVE RUST EDITION (v6.0)
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v7.0 EDITION
 //! ============================================================================
-//! Complete high-speed Rust port of `host_bot_engine.py` with:
-//! - Real YouTube / Instagram / Music downloader powered by `yt-dlp` + `ffmpeg`
-//! - Autonomous Web File Hunter & Search Agent (`agent.rs`) that crawls search
-//!   engines & landing pages to extract, download, and upload files to Telegram
-//! - Live Currency, Gold, Coin & Crypto prices + smart converter
-//! - Multi-Model AI Chat (with memory), 18-Model Flux/SDXL Image Generator,
-//!   Neural TTS Voice Engine, FFmpeg Video Compressor, Visual Podcast Studio
-//! - QR Generator, Open-Meteo Weather, Ping/DNS/Port/IP/Wiki, Math, Jalali Date,
-//!   Abjad, Fal Hafez, Jokes, Riddles, Games, Anonymous Chat, Group Anti-Spam,
-//!   and Full Owner Admin Panel (`/panel`, `/sh`, `/dl`, `/ghostban`, `/broadcast`).
+//! Complete modular native Rust implementation featuring:
+//! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
+//! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
+//! - Cluster leader lease election, heartbeat & graceful SIGTERM release
+//! - Automatic temporary Ghost-Ban anti-spam shield (DB-persisted, auto-expiry)
+//! - Redesigned per-coin price cards (native PNG sparkline + custom buttons)
+//! - Price Alerts, Dollar/Tether Spread & Gold 18K Bubble, Daily Digest,
+//!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
+//! - Multi-tier AI failover (x-goog-api-key Gemini, Pollinations JSON, strict agent parser)
+//! - Full Group Management v2 (caption-aware locks, warns, filters, purge)
+//! - Multiplayer/solo games, anonymous chat, feedbacks, inline mode, admin panel & `/sh`
 //! ============================================================================
 
-mod agent;
+mod admin;
+mod ai;
+mod cloud_db;
 mod config;
 mod db;
+mod games;
+mod group;
+mod innovations;
+mod market;
+mod security;
+mod spam;
 mod tg;
-mod tools;
-mod ytdlp;
+mod web_tools;
 
 use anyhow::Result;
+use cloud_db::CloudDb;
 use config::Config;
 use db::Store;
+use games::GameHub;
 use serde_json::json;
+use spam::{SpamConfig, SpamGuard};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tg::{
-    html_escape, truncate_str, CallbackQuery, InlineBtn, Keyboard, Message, TgClient, EFFECT_FIRE,
-    EFFECT_HEART, EFFECT_PARTY,
+    html_escape, text_addresses_bot, truncate_str, CallbackQuery, InlineBtn, InlineQuery,
+    Keyboard, Message, TgClient, EFFECT_FIRE, EFFECT_HEART, EFFECT_PARTY,
 };
 use tokio::sync::Semaphore;
 
+#[derive(Clone)]
 pub struct App {
     pub tg: TgClient,
     pub cfg: Config,
     pub store: Store,
-    pub started_at: Instant,
+    pub cloud: CloudDb,
+    pub spam: SpamGuard,
+    pub spam_defaults: SpamConfig,
+    pub games: GameHub,
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn main_menu_kb(is_admin: bool) -> Keyboard {
+    let mut rows = vec![
+        vec![InlineBtn::cb("💹 بازار و قیمت‌ها", "cpri_board"), InlineBtn::cb("🫧 حباب طلا / اختلاف", "cpri_bubble")],
+        vec![InlineBtn::cb("🗞 خلاصه امروز", "ui_digest"), InlineBtn::cb("🌤 هواشناسی", "ui_weather")],
+        vec![InlineBtn::cb("🎮 بازی‌ها", "ui_games"), InlineBtn::cb("📜 فال حافظ", "ui_fal")],
+        vec![InlineBtn::cb("📩 پیام ناشناس", "ui_anon"), InlineBtn::cb("💡 راهنمای ابزارها", "ui_help")],
+    ];
+    if is_admin {
+        rows.push(vec![InlineBtn::cb("👑 پنل مدیریت", "adm_panel")]);
+    }
+    rows
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = Config::load()?;
-    let store = Store::open(&cfg.data_dir, cfg.group_char_limit)?;
+    let store = Store::open(&cfg.db_path, cfg.is_bot2)?;
     let tg = TgClient::new(&cfg.tg_api_base, &cfg.bot_token)?;
-
-    println!("==========================================================");
-    println!("🦀 Amir Tools Ultimate Rust Bot v6.0 Starting...");
-    println!(
-        "OS: {} ({}) | Workers: {} | Upload Limit: {} MB",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        cfg.workers,
-        cfg.max_upload_mb
-    );
-
-    if let Ok(me) = tg.get_me().await {
-        println!(
-            "✅ Connected as @{} (ID: {}, Name: {})",
-            me.username.as_deref().unwrap_or(&cfg.bot_username),
-            me.id,
-            me.first_name
-        );
-    }
-    println!("==========================================================");
-
-    // Pre-check / auto-bootstrap yt-dlp in the background so the first YouTube download is instant
-    {
-        let cfg_bg = cfg.clone();
-        let http_bg = tg.http.clone();
-        tokio::spawn(async move {
-            let bin = ytdlp::resolve_ytdlp_bin(&cfg_bg, &http_bg).await;
-            println!("🎬 yt-dlp engine ready at: {}", bin);
-        });
-    }
-
-    // Optional heartbeat to Cloudflare Worker status dashboard (does NOT trigger any GitHub Actions)
-    if !cfg.cf_worker_url.is_empty() {
-        let http_hb = tg.http.clone();
-        let cf_url = format!("{}/api/heartbeat", cfg.cf_worker_url);
-        let started = Instant::now();
-        tokio::spawn(async move {
-            loop {
-                let payload = json!({
-                    "host_id": "rust-server-v6",
-                    "status": "active",
-                    "uptime_sec": started.elapsed().as_secs(),
-                    "cpu": 0.5,
-                    "ram_mb": 6.4,
-                    "details": "Amir Tools Native Rust v6.0 Online (yt-dlp + File Hunter Agent)"
-                });
-                let _ = http_hb
-                    .post(&cf_url)
-                    .json(&payload)
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await;
-                tokio::time::sleep(Duration::from_secs(45)).await;
-            }
-        });
-    }
+    let cloud = CloudDb::new(cfg.clone());
+    let spam = SpamGuard::new();
+    let spam_defaults = SpamConfig {
+        enabled: cfg.spam_gb_enabled,
+        max_count: cfg.spam_gb_count,
+        window_sec: cfg.spam_gb_window_sec as f64,
+        dup_limit: cfg.spam_gb_dup_count,
+        ban_minutes: cfg.spam_gb_minutes,
+    };
 
     let app = Arc::new(App {
         tg,
         cfg: cfg.clone(),
         store,
-        started_at: Instant::now(),
+        cloud,
+        spam,
+        spam_defaults,
+        games: GameHub::new(),
     });
 
-    let sem = Arc::new(Semaphore::new(cfg.workers));
-    let mut offset: i64 = 0;
+    println!(
+        "🦀 Amir Tools Rust v7.0 starting ({} | DB: {})",
+        if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
+        cfg.db_path.display()
+    );
+
+    if let Ok(me) = app.tg.get_me().await {
+        println!("✅ Connected as @{} ({})", me.username.unwrap_or_default(), me.id);
+    }
+
+    // Pull latest cloud state & ensure cloud tables on Bot 1
+    app.cloud.ensure_cloud_schema().await;
+    let _ = app.cloud.pull_all_from_neon(&app.store).await;
+    let _ = app.cloud.heartbeat_and_election().await;
+    app.tg.remove_webhook().await;
+
+    // Daemon 1: Cluster heartbeat & leader lease election
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                let _ = a.cloud.heartbeat_and_election().await;
+            }
+        });
+    }
+
+    // Daemon 2: Neon sync (Bot 1 only!)
+    if !cfg.is_bot2 {
+        let a = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            loop {
+                if a.cloud.am_i_leader() {
+                    let _ = a.cloud.sync_local_to_neon(&a.store).await;
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+    }
+
+    // Daemon 3: Periodic maintenance (temp ghost-ban expiry, reminders/focus, leader price alerts, WAL checkpoint)
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            let mut tick = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                tick += 1;
+                a.store.cleanup_expired_temp_ghost_bans();
+                if a.cloud.am_i_leader() {
+                    for rm in a.store.take_due_reminders() {
+                        let _ = a
+                            .tg
+                            .send_html(
+                                rm.chat_id,
+                                &format!("⏰ <b>یادآور / تایمر تمرکز:</b>\n\n🔔 {}", html_escape(&rm.note)),
+                                None,
+                                None,
+                            )
+                            .await;
+                    }
+                    if !a.cfg.is_bot2 && tick % 4 == 0 {
+                        let _ = market::check_and_fire_price_alerts(&a.tg, &a.store).await;
+                    }
+                }
+                if tick % 10 == 0 {
+                    a.store.checkpoint_wal();
+                }
+            }
+        });
+    }
+
+    // Graceful lease release on Ctrl-C
+    {
+        let cloud_rel = app.cloud.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            cloud_rel.release_leadership().await;
+            std::process::exit(0);
+        });
+    }
+
+    let sem = Arc::new(Semaphore::new(cfg.workers.max(4)));
+    let mut offset = 0i64;
 
     loop {
+        if !app.cloud.am_i_leader() {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            continue;
+        }
         match app.tg.get_updates(offset, 25).await {
             Ok(updates) => {
-                for u in updates {
-                    offset = u.update_id + 1;
-                    let Ok(permit) = sem.clone().acquire_owned().await else {
-                        continue;
+                for upd in updates {
+                    offset = offset.max(upd.update_id + 1);
+                    let permit = match sem.clone().acquire_owned().await {
+                        Ok(p) => p,
+                        Err(_) => continue,
                     };
-                    let app_cl = app.clone();
+                    let a = app.clone();
                     tokio::spawn(async move {
                         let _p = permit;
-                        if let Some(msg) = u.message {
-                            if let Err(e) = handle_message(&app_cl, msg).await {
-                                eprintln!("[msg error] {:#}", e);
-                            }
-                        } else if let Some(cb) = u.callback_query {
-                            if let Err(e) = handle_callback(&app_cl, cb).await {
-                                eprintln!("[cb error] {:#}", e);
-                            }
+                        if let Some(msg) = upd.message {
+                            handle_message(&a, msg).await;
+                        } else if let Some(cb) = upd.callback_query {
+                            handle_callback(&a, cb).await;
+                        } else if let Some(iq) = upd.inline_query {
+                            handle_inline_query(&a, iq).await;
                         }
                     });
                 }
             }
             Err(e) => {
-                eprintln!("⚠️ getUpdates error: {} (retrying in 3s)", e);
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        }
-    }
-}
-
-// ============================================================================
-// KEYBOARDS & MENUS (AMIR TOOLS PERSONA)
-// ============================================================================
-
-fn home_keyboard(is_owner: bool) -> Keyboard {
-    let mut kb = vec![
-        vec![
-            InlineBtn::cb("🎬 دانلود یوتیوب و موزیک (yt-dlp)", "menu:dl"),
-            InlineBtn::cb("🕵️ ایجنت شکارچی فایل وب", "menu:agent"),
-        ],
-        vec![
-            InlineBtn::cb("💹 نرخ زنده طلا، ارز و رمزارز", "menu:market"),
-            InlineBtn::cb("🧠 هوش مصنوعی و تصویرساز", "menu:ai"),
-        ],
-        vec![
-            InlineBtn::cb("🎙 تبدیل متن به ویس (TTS)", "menu:tts"),
-            InlineBtn::cb("🗜 کم‌حجم کردن ویدیو و پادکست", "menu:media"),
-        ],
-        vec![
-            InlineBtn::cb("🛠 جعبه ابزار کاربردی و شبکه", "menu:tools"),
-            InlineBtn::cb("🎭 فال حافظ، سرگرمی و بازی", "menu:fun"),
-        ],
-        vec![
-            InlineBtn::cb("🛡 مدیریت گروه و ضد اسپم", "menu:group"),
-            InlineBtn::cb("💌 لینک چت ناشناس من", "menu:anon"),
-        ],
-    ];
-    if is_owner {
-        kb.push(vec![InlineBtn::cb(
-            "👑 پنل مدیریت کل (مخصوص ادمین)",
-            "menu:admin",
-        )]);
-    }
-    kb
-}
-
-fn back_home_kb() -> Keyboard {
-    vec![vec![InlineBtn::cb("🏠 بازگشت به منوی اصلی", "menu:home")]]
-}
-
-fn welcome_text(app: &App, first_name: &str) -> String {
-    let up = app.started_at.elapsed().as_secs();
-    let up_str = format!("{}h {}m {}s", up / 3600, (up % 3600) / 60, up % 60);
-    format!(
-        "👋 <b>سلام {} عزیز! به ربات همه‌فن‌حریف امیر تولز (نسخه فوق‌سریع Rust 🦀 v6.0) خوش آمدید!</b>\n\n\
-         ⚡ <b>هسته اجرایی:</b> <code>100% Native Rust + Tokio Async</code>\n\
-         ⏱ <b>آپ‌تایم سرور:</b> <code>{}</code>\n\n\
-         🔥 <b>امکانات ویژه نسخه جدید:</b>\n\
-         • 🎬 <b>دانلودر مستقیم یوتیوب و اینستاگرام با <code>yt-dlp</code>:</b> ارسال لینک یا <code>/yt نام ویدیو</code> (ویدیو 720p، 360p و موزیک MP3)\n\
-         • 🕵️ <b>ایجنت هوشمند شکارچی فایل از وب:</b> <code>/findfile نام کتاب یا برنامه یا آهنگ</code> (جستجو در سایت‌ها، استخراج لینک و ارسال مستقیم فایل در تلگرام!)\n\
-         • 💹 <b>نرخ لحظه‌ای طلا، سکه، دلار و رمزارز:</b> دستور <code>/price</code> یا نوشتن <code>100 دلار</code>، <code>2 بیت کوین</code>\n\
-         • 🎨 <b>تصویرساز ۱۸ مدله Flux/SDXL:</b> دستور <code>/draw منظره</code> یا <code>عکس ...</code>\n\
-         • 🎙 <b>صداپیشه عصبی (فرید و دل‌آرا):</b> دستور <code>/tts متن</code> یا <code>صدا ...</code>\n\
-         • 🗜 <b>کم‌حجم‌کننده ویدیو و پادکست‌ساز:</b> ریپلای <code>کم حجم کن</code> روی هر ویدیو یا <code>/podcast موضوع</code>\n\
-         • 🛠 <b>ابزارهای مهندسی:</b> هواشناسی زنده، بارکد QR، پینگ، DNS، اسکن پورت، ویکی‌پدیا، ابجد، ماشین‌حساب و تقویم شمسی\n\n\
-         👇 <i>از دکمه‌های شیشه‌ای زیر استفاده کنید یا مستقیماً سوال، لینک یا نام فایل خود را بفرستید:</i>",
-        html_escape(first_name),
-        up_str
-    )
-}
-
-// ============================================================================
-// GROUP ANTI-SPAM & MODERATION GUARD
-// ============================================================================
-
-async fn check_group_guard(app: &App, msg: &Message) -> Result<bool> {
-    let chat_id = msg.chat.id;
-    let title = msg.chat.title.as_deref().unwrap_or("");
-    let gs = app.store.group_settings(chat_id, title).await;
-
-    // Welcome new members
-    if let Some(ref members) = msg.new_chat_members {
-        if gs.welcome_enabled {
-            for m in members {
-                if !m.is_bot {
-                    let _ = app
-                        .tg
-                        .send_html(
-                            chat_id,
-                            Some(msg.message_id),
-                            &format!(
-                                "🌺 خوش آمدید <b>{}</b> عزیز به گروه <b>{}</b>!\nلطفاً قوانین گروه را رعایت فرمایید.",
-                                html_escape(&m.first_name),
-                                html_escape(title)
-                            ),
-                            None,
-                        )
-                        .await;
+                let es = e.to_string();
+                if es.contains("409") || es.to_lowercase().contains("conflict") {
+                    let _ = app.cloud.heartbeat_and_election().await;
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                } else {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
             }
         }
-        return Ok(false);
     }
-
-    let Some(ref user) = msg.from else {
-        return Ok(false);
-    };
-    let user_id = user.id;
-
-    // Owner and group admins bypass all locks and character limits
-    if user_id == app.cfg.owner_id || app.tg.is_admin(chat_id, user_id).await {
-        return Ok(false);
-    }
-
-    let body = msg.body();
-
-    // 1. Character limit for non-admins (default 100 chars, owner/admins exempt)
-    if gs.char_limit > 0 && body.chars().count() > gs.char_limit {
-        app.tg.delete(chat_id, msg.message_id).await;
-        return Ok(true);
-    }
-
-    // 2. Forward lock
-    if gs.lock_forwards && msg.is_forwarded() {
-        app.tg.delete(chat_id, msg.message_id).await;
-        return Ok(true);
-    }
-
-    // 3. Link lock
-    if gs.lock_links {
-        let lower = body.to_lowercase();
-        if lower.contains("http://")
-            || lower.contains("https://")
-            || lower.contains("t.me/")
-            || lower.contains("telegram.me/")
-            || lower.contains("www.")
-        {
-            app.tg.delete(chat_id, msg.message_id).await;
-            return Ok(true);
-        }
-    }
-
-    // 4. Media lock
-    if gs.lock_media && msg.has_media() {
-        app.tg.delete(chat_id, msg.message_id).await;
-        return Ok(true);
-    }
-
-    Ok(false)
 }
 
-fn group_panel_kb(gs: &db::GroupSettings) -> Keyboard {
-    let b = |v: bool| if v { "🔒 فعال" } else { "🔓 غیرفعال" };
-    let cl = if gs.char_limit == 0 {
-        "بدون محدودیت".to_string()
-    } else {
-        format!("{} کاراکتر", gs.char_limit)
-    };
-    vec![
-        vec![
-            InlineBtn::cb(format!("قفل لینک: {}", b(gs.lock_links)), "grp:toggle_links"),
-            InlineBtn::cb(
-                format!("قفل فروارد: {}", b(gs.lock_forwards)),
-                "grp:toggle_fwds",
-            ),
-        ],
-        vec![
-            InlineBtn::cb(format!("قفل مدیا: {}", b(gs.lock_media)), "grp:toggle_media"),
-            InlineBtn::cb(
-                format!("خوش‌آمدگو: {}", b(gs.welcome_enabled)),
-                "grp:toggle_welcome",
-            ),
-        ],
-        vec![InlineBtn::cb(
-            format!("✂️ سقف کاراکتر اعضا: {}", cl),
-            "grp:cycle_charlimit",
-        )],
-    ]
-}
-
-// ============================================================================
-// MESSAGE HANDLER
-// ============================================================================
-
-async fn handle_message(app: &App, msg: Message) -> Result<()> {
-    let is_group = msg.chat.kind == "group" || msg.chat.kind == "supergroup";
-    if is_group && check_group_guard(app, &msg).await? {
-        return Ok(());
-    }
-
-    let Some(user) = msg.from.clone() else {
-        return Ok(());
-    };
-    if user.is_bot {
-        return Ok(());
-    }
-
-    let chat_id = msg.chat.id;
-    let user_id = user.id;
-    let is_owner = user_id == app.cfg.owner_id;
-
-    let (banned, ghostbanned, user_state) = app
-        .store
-        .touch_user(user_id, &user.first_name, user.username.as_deref())
-        .await;
-
-    if !is_owner {
-        if ghostbanned {
-            // Silent ignore for ghostbanned users
-            return Ok(());
-        }
-        if banned {
-            let _ = app
-                .tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "⛔ حساب کاربری شما توسط مدیریت ربات مسدود شده است.",
-                    None,
-                )
-                .await;
-            return Ok(());
-        }
-    }
-
-    let raw_text = msg.body().trim().to_string();
-
-    // If user sends a video directly in private chat or with caption "کم حجم کن", offer FFmpeg compression!
-    if let Some(ref vid) = msg.video {
-        if !is_group || raw_text.contains("کم حجم") || raw_text.starts_with("/compress") {
-            let fid_key = app.store.stash_url(&vid.file_id).await;
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("🔥 فشرده‌سازی شدید (CRF 34)", format!("vcomp:34:{}", fid_key)),
-                    InlineBtn::cb("⚖️ متعادل (CRF 28)", format!("vcomp:28:{}", fid_key)),
-                ],
-                vec![InlineBtn::cb("💎 کیفیت بالا (CRF 24)", format!("vcomp:24:{}", fid_key))],
-            ];
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🎬 <b>ویدیو دریافت شد!</b>\n👇 میزان فشرده‌سازی و کاهش حجم با <code>FFmpeg</code> را انتخاب کنید:",
-                    Some(kb),
-                )
-                .await?;
-            return Ok(());
-        }
-    }
-
-    if raw_text.is_empty() {
-        return Ok(());
-    }
-
-    // React with ⚡ on private messages or direct commands
-    if !is_group || raw_text.starts_with('/') {
-        app.tg.set_reaction(chat_id, msg.message_id, "⚡").await;
-    }
-
-    let text = raw_text
-        .replace("@Game_iran_amir_bot", "")
-        .replace("@amir_tools_bot", "")
-        .trim()
-        .to_string();
-
-    // Handle active user state in private chat if text is not a slash command
-    if !is_group && !text.starts_with('/') {
-        if let Some(ref st) = user_state {
-            app.store.set_state(user_id, None).await;
-            if let Some(target_str) = st.strip_prefix("anon_send:") {
-                if let Ok(target_uid) = target_str.parse::<i64>() {
-                    let sender_tok = app.store.get_or_create_anon_token(user_id).await;
-                    let kb: Keyboard = vec![vec![InlineBtn::cb(
-                        "✍️ پاسخ ناشناس به این پیام",
-                        format!("anon_reply:{}", sender_tok),
-                    )]];
-                    let _ = app
-                        .tg
-                        .send_html(
-                            target_uid,
-                            None,
-                            &format!(
-                                "💌 <b>یک پیام ناشناس جدید دریافت کردید:</b>\n\n«{}»",
-                                html_escape(&text)
-                            ),
-                            Some(kb),
-                        )
-                        .await;
-                    app.tg
-                        .send_html(
-                            chat_id,
-                            Some(msg.message_id),
-                            "✅ <b>پیام ناشناس شما با موفقیت ارسال شد!</b>",
-                            Some(back_home_kb()),
-                        )
-                        .await?;
-                    return Ok(());
-                }
-            }
-            match st.as_str() {
-                "wait_yt" => {
-                    ytdlp::present_card(&app.tg, &app.cfg, &app.store, chat_id, msg.message_id, &text).await?;
-                    return Ok(());
-                }
-                "wait_agent" => {
-                    agent::run_file_hunter_agent(
-                        &app.tg,
-                        &app.cfg,
-                        &app.store,
-                        chat_id,
-                        user_id,
-                        msg.message_id,
-                        &text,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                "wait_draw" => {
-                    tools::generate_and_send_image(
-                        &app.tg,
-                        &app.store,
-                        chat_id,
-                        user_id,
-                        msg.message_id,
-                        &text,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                "wait_tts" => {
-                    tools::synthesize_and_send_tts(
-                        &app.tg,
-                        &app.cfg,
-                        &app.store,
-                        chat_id,
-                        user_id,
-                        msg.message_id,
-                        &text,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                "wait_podcast" => {
-                    tools::create_visual_podcast(&app.tg, &app.cfg, chat_id, msg.message_id, &text)
-                        .await?;
-                    return Ok(());
-                }
-                "wait_qr" => {
-                    let png = tools::make_qr_png(&text)?;
-                    app.tg
-                        .send_photo_bytes(
-                            chat_id,
-                            Some(msg.message_id),
-                            png,
-                            "qrcode.png",
-                            &format!("📱 <b>بارکد QR برای:</b>\n<code>{}</code>", html_escape(&text)),
-                            Some(back_home_kb()),
-                        )
-                        .await?;
-                    return Ok(());
-                }
-                "wait_weather" => {
-                    let rep = tools::weather_report(&app.tg.http, &text).await;
-                    app.tg
-                        .send_html(chat_id, Some(msg.message_id), &rep, Some(back_home_kb()))
-                        .await?;
-                    return Ok(());
-                }
-                "wait_broadcast" if is_owner => {
-                    let uids = app.store.all_user_ids().await;
-                    let mut ok_count = 0usize;
-                    for uid in uids {
-                        if app
-                            .tg
-                            .send_html(
-                                uid,
-                                None,
-                                &format!("📢 <b>پیام همگانی مدیریت:</b>\n\n{}", &text),
-                                None,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            ok_count += 1;
-                        }
-                    }
-                    app.tg
-                        .send_html(
-                            chat_id,
-                            Some(msg.message_id),
-                            &format!("✅ پیام همگانی با موفقیت برای <b>{}</b> کاربر ارسال شد.", ok_count),
-                            Some(back_home_kb()),
-                        )
-                        .await?;
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Parse command & argument
-    let (cmd, arg) = parse_cmd(&text);
-
-    // ── 1. START / HELP / MENU (including deep-link `/start anon_xxx`) ──
-    if matches!(cmd.as_str(), "/start" | "/help" | "/menu")
-        || text == "منو"
-        || text == "راهنما"
-        || text == "استارت"
+async fn handle_inline_query(app: &App, iq: InlineQuery) {
+    if app.store.is_banned(iq.from.id, app.cfg.owner_id)
+        || app.store.is_ghost_banned(iq.from.id, app.cfg.owner_id)
     {
-        if let Some(anon_tok) = arg.strip_prefix("anon_") {
-            let full_tok = format!("anon_{}", anon_tok);
-            if let Some(target_uid) = app.store.resolve_anon_token(&full_tok).await {
-                app.store
-                    .set_state(user_id, Some(format!("anon_send:{}", target_uid)))
-                    .await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        "💌 <b>در حال ارسال پیام ناشناس...</b>\n\n✍️ لطفاً متن پیام خود را بنویسید و ارسال کنید (هویت شما کاملاً مخفی می‌ماند):",
-                        Some(back_home_kb()),
-                    )
-                    .await?;
-                return Ok(());
-            }
-        }
-        app.store.set_state(user_id, None).await;
-        let welcome = welcome_text(app, &user.first_name);
-        app.tg
-            .send_html_full(
-                chat_id,
-                Some(msg.message_id),
-                Some("به ربات همه‌فن‌حریف امیر تولز خوش آمدید"),
-                &welcome,
-                Some(home_keyboard(is_owner)),
-                if is_group { None } else { Some(EFFECT_FIRE) },
-            )
-            .await?;
-        return Ok(());
+        app.tg.answer_inline(&iq.id, json!([]), 5).await;
+        return;
     }
+    let snap = market::fetch_market_snapshot(&app.tg.http).await;
+    let q = iq.query.trim();
+    let mut results = Vec::new();
+    let b_link = format!("<a href=\"https://t.me/{}\">@{}</a>", html_escape(&app.cfg.bot_username), html_escape(&app.cfg.bot_username));
 
-    // ── 2. YOUTUBE / INSTAGRAM / MUSIC DOWNLOADER (`yt-dlp`) ──
-    if matches!(
-        cmd.as_str(),
-        "/yt" | "/youtube" | "/ytdl" | "/ig" | "/insta" | "/music" | "/song"
-    ) {
-        if arg.is_empty() {
-            app.store.set_state(user_id, Some("wait_yt".into())).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🎬 <b>دانلودر مستقیم یوتیوب، اینستاگرام و موزیک (<code>yt-dlp</code>):</b>\n\n\
-                     🔗 لطفاً لینک ویدیو (YouTube / Instagram / TikTok / SoundCloud) یا <b>نام ویدیو/آهنگ</b> را بفرستید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else if cmd == "/music" || cmd == "/song" {
-            // Direct MP3 download or card
-            ytdlp::present_card(&app.tg, &app.cfg, &app.store, chat_id, msg.message_id, &arg)
-                .await?;
-        } else {
-            ytdlp::present_card(&app.tg, &app.cfg, &app.store, chat_id, msg.message_id, &arg)
-                .await?;
-        }
-        return Ok(());
-    }
-
-    // Auto-detect YouTube / Instagram / TikTok / SoundCloud links in message!
-    if let Some(media_url) = ytdlp::detect_media_url(&text) {
-        ytdlp::present_card(
-            &app.tg,
-            &app.cfg,
-            &app.store,
-            chat_id,
-            msg.message_id,
-            &media_url,
-        )
-        .await?;
-        return Ok(());
-    }
-
-    // ── 3. AUTONOMOUS WEB FILE HUNTER & SEARCH AGENT ──
-    if matches!(
-        cmd.as_str(),
-        "/findfile" | "/agent" | "/hunt" | "/file" | "/searchfile"
-    ) {
-        if arg.is_empty() {
-            app.store
-                .set_state(user_id, Some("wait_agent".into()))
-                .await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🕵️ <b>ایجنت هوشمند شکارچی فایل از وب:</b>\n\n\
-                     🔎 نام فایل، کتاب (PDF)، آهنگ (MP3)، برنامه اندروید (APK)، زیرنویس (SRT) یا فایل فشرده (ZIP) مورد نظر خود را بفرستید تا ایجنت در سایت‌ها بگردد، دانلود کند و برایتان بفرستد:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else {
-            agent::run_file_hunter_agent(
-                &app.tg,
-                &app.cfg,
-                &app.store,
-                chat_id,
-                user_id,
-                msg.message_id,
-                &arg,
-            )
-            .await?;
-        }
-        return Ok(());
-    }
-
-    // Direct URL to Telegram uploader (`/dl <url>`)
-    if cmd == "/dl" || cmd == "/download" {
-        if arg.is_empty() {
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "⬇️ <b>آپلودر مستقیم لینک به تلگرام:</b>\nمثال: <code>/dl https://example.com/file.pdf</code>",
-                    None,
-                )
-                .await?;
-        } else {
-            agent::handle_direct_download(
-                &app.tg,
-                &app.cfg,
-                &app.store,
-                chat_id,
-                user_id,
-                Some(msg.message_id),
-                &arg,
-            )
-            .await?;
-        }
-        return Ok(());
-    }
-
-    // Natural Persian trigger for the File Hunter Agent (e.g. `پیدا کن کتاب ...`, `دانلود فایل ...`, `بگرد دنبال ...`, `آهنگ ... دانلود کن`)
-    if let Some(hunt_q) = extract_natural_file_hunt_query(&text) {
-        agent::run_file_hunter_agent(
-            &app.tg,
-            &app.cfg,
-            &app.store,
-            chat_id,
-            user_id,
-            msg.message_id,
-            &hunt_q,
-        )
-        .await?;
-        return Ok(());
-    }
-
-    // ── 4. LIVE CURRENCY, GOLD, COIN & CRYPTO ──
-    if matches!(
-        cmd.as_str(),
-        "/currency" | "/price" | "/arz" | "/crypto" | "/gold" | "/tala"
-    ) || matches!(
-        text.as_str(),
-        "قیمت" | "قیمت ارز" | "قیمت طلا" | "قیمت دلار" | "ارز" | "دلار" | "طلا" | "سکه" | "کریپتو" | "رمزارز"
-    ) {
-        app.tg.send_action(chat_id, "typing").await;
-        let board = tools::format_full_market_board(&app.tg.http).await;
-        let kb: Keyboard = vec![
-            vec![InlineBtn::cb("🔄 بروزرسانی لحظه‌ای قیمت‌ها", "menu:market")],
-            vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-        ];
-        app.tg
-            .send_html_full(
-                chat_id,
-                Some(msg.message_id),
-                Some("تابلو زنده نرخ ارز، طلا و رمزارز"),
-                &board,
-                Some(kb),
-                if is_group { None } else { Some(EFFECT_FIRE) },
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if let Some(conv_reply) = tools::try_currency_conversion(&app.tg.http, &text).await {
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &conv_reply, None)
-            .await?;
-        return Ok(());
-    }
-
-    // ── 5. AI IMAGE GENERATION (`/draw`, `عکس ...`) ──
-    if matches!(cmd.as_str(), "/draw" | "/image" | "/img")
-        || text.starts_with("عکس ")
-        || text.starts_with("تصویر ")
-        || text.starts_with("بکش ")
-    {
-        let prompt = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("عکس ")
-                .trim_start_matches("تصویر ")
-                .trim_start_matches("بکش ")
-                .trim()
-                .to_string()
+    if let Some(sym) = market::parse_coin_alias(q) {
+        let pu = if matches!(sym, "USD" | "USDT") { 1.0 } else { snap.coins_usd.get(sym).copied().unwrap_or(0.0) };
+        let pi = match sym {
+            "USD" => snap.usd_free_irt,
+            "USDT" => snap.usdt_irt,
+            "GOLD18" => snap.gold18_irt,
+            _ => snap.coins_irt.get(sym).copied().unwrap_or(pu * snap.usdt_irt),
         };
-        if prompt.is_empty() {
-            app.store.set_state(user_id, Some("wait_draw".into())).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🎨 لطفاً موضوع تصویر مورد نظر خود را بنویسید (مثال: <code>یک شهر سایبرپانک در شب بارانی</code>):",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else {
-            tools::generate_and_send_image(
-                &app.tg,
-                &app.store,
-                chat_id,
-                user_id,
-                msg.message_id,
-                &prompt,
-            )
-            .await?;
-        }
-        return Ok(());
-    }
-
-    // ── 6. VOICE / TTS ENGINE (`/tts`, `/voice`, `صدا ...`) ──
-    if matches!(cmd.as_str(), "/tts" | "/voice")
-        || text.starts_with("صدا ")
-        || text.starts_with("وویس ")
-        || text.starts_with("بگو ")
-    {
-        let tts_text = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("صدا ")
-                .trim_start_matches("وویس ")
-                .trim_start_matches("بگو ")
-                .trim()
-                .to_string()
-        };
-        if tts_text.is_empty() {
-            app.store.set_state(user_id, Some("wait_tts".into())).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🎙 لطفاً متنی که می‌خواهید به ویس تبدیل شود را ارسال کنید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else {
-            tools::synthesize_and_send_tts(
-                &app.tg,
-                &app.cfg,
-                &app.store,
-                chat_id,
-                user_id,
-                msg.message_id,
-                &tts_text,
-            )
-            .await?;
-        }
-        return Ok(());
-    }
-
-    // ── 7. VIDEO COMPRESSOR & VISUAL PODCAST ──
-    if cmd == "/compress" || text == "کم حجم کن" || text == "فشرده کن" {
-        if let Some(ref rep) = msg.reply_to_message {
-            if let Some(ref vid) = rep.video {
-                let fid_key = app.store.stash_url(&vid.file_id).await;
-                let kb: Keyboard = vec![
-                    vec![
-                        InlineBtn::cb("🔥 فشرده‌سازی شدید (CRF 34)", format!("vcomp:34:{}", fid_key)),
-                        InlineBtn::cb("⚖️ متعادل (CRF 28)", format!("vcomp:28:{}", fid_key)),
-                    ],
-                    vec![InlineBtn::cb("💎 کیفیت بالا (CRF 24)", format!("vcomp:24:{}", fid_key))],
-                ];
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        "🗜 <b>میزان فشرده‌سازی ویدیو را انتخاب کنید:</b>",
-                        Some(kb),
-                    )
-                    .await?;
-                return Ok(());
-            }
-        }
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                "🗜 لطفاً یک ویدیو برای ربات بفرستید یا روی ویدیوی مورد نظر ریپلای بزنید و بنویسید <code>کم حجم کن</code>.",
-                None,
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/podcast" {
-        if arg.is_empty() {
-            app.store
-                .set_state(user_id, Some("wait_podcast".into()))
-                .await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "🎬 لطفاً متن یا موضوع پادکست تصویری را بفرستید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else {
-            tools::create_visual_podcast(&app.tg, &app.cfg, chat_id, msg.message_id, &arg).await?;
-        }
-        return Ok(());
-    }
-
-    // ── 8. TRANSLATE, SUMMARIZE, REWRITE, AI MODELS & MEMORY ──
-    if cmd == "/tr" || cmd == "/translate" || text.starts_with("ترجمه ") {
-        let q = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("ترجمه ").trim().to_string()
-        };
-        if !q.is_empty() {
-            app.tg.send_action(chat_id, "typing").await;
-            let ans = tools::ai_chat(
-                &app.tg.http,
-                &app.cfg,
-                &app.store,
-                user_id,
-                &q,
-                Some("متن کاربر را با دقت بالا به فارسی روان (و اگر فارسی است به انگلیسی) ترجمه کن."),
-            )
-            .await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    &format!("🌐 <b>ترجمه هوشمند:</b>\n\n{}", html_escape(&ans)),
-                    None,
-                )
-                .await?;
-            return Ok(());
-        }
-    }
-
-    if cmd == "/summary" || text.starts_with("خلاصه ") {
-        let q = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("خلاصه ").trim().to_string()
-        };
-        if !q.is_empty() {
-            app.tg.send_action(chat_id, "typing").await;
-            let ans = tools::ai_chat(
-                &app.tg.http,
-                &app.cfg,
-                &app.store,
-                user_id,
-                &q,
-                Some("متن زیر را به صورت نکات کلیدی و خلاصه به زبان فارسی استخراج کن."),
-            )
-            .await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    &format!("📝 <b>خلاصه هوشمند:</b>\n\n{}", html_escape(&ans)),
-                    None,
-                )
-                .await?;
-            return Ok(());
-        }
-    }
-
-    if cmd == "/clear" || text == "پاکسازی حافظه" {
-        app.store.clear_history(user_id).await;
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                "🧹 <b>حافظه گفتگوی هوش مصنوعی شما پاکسازی شد.</b>",
-                None,
-            )
-            .await?;
-        return Ok(());
-    }
-
-    // ── 9. QR, WEATHER, NETWORK, WIKI, MATH, DATE, ABJAD, PASS ──
-    if cmd == "/qr" || text.starts_with("بارکد ") {
-        let q = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("بارکد ").trim().to_string()
-        };
-        if q.is_empty() {
-            app.store.set_state(user_id, Some("wait_qr".into())).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "📱 متن یا لینک مورد نظر برای ساخت بارکد QR را ارسال کنید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        } else {
-            let png = tools::make_qr_png(&q)?;
-            app.tg
-                .send_photo_bytes(
-                    chat_id,
-                    Some(msg.message_id),
-                    png,
-                    "qrcode.png",
-                    &format!("📱 <b>بارکد QR اختصاصی:</b>\n<code>{}</code>", html_escape(&q)),
-                    None,
-                )
-                .await?;
-        }
-        return Ok(());
-    }
-
-    if matches!(cmd.as_str(), "/weather" | "/hava")
-        || text.starts_with("هوا ")
-        || text.starts_with("آب و هوا ")
-        || text == "هواشناسی"
-    {
-        let city = if !arg.is_empty() {
-            arg.clone()
-        } else {
-            text.trim_start_matches("آب و هوا ")
-                .trim_start_matches("هواشناسی")
-                .trim_start_matches("هوا ")
-                .trim()
-                .to_string()
-        };
-        let rep = tools::weather_report(&app.tg.http, &city).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/ping" || text == "پینگ" || text.starts_with("پینگ ") {
-        let target = if !arg.is_empty() {
-            arg.as_str()
-        } else if let Some(r) = text.strip_prefix("پینگ ") {
-            r.trim()
-        } else {
-            "google.com"
-        };
-        let rep = tools::ping_host(target).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/dns" || text.starts_with("دی ان اس ") {
-        let dom = if !arg.is_empty() {
-            arg.as_str()
-        } else {
-            text.trim_start_matches("دی ان اس ").trim()
-        };
-        let rep = tools::dns_lookup(dom).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/port" || text.starts_with("پورت ") {
-        let rest = if !arg.is_empty() {
-            arg.as_str()
-        } else {
-            text.trim_start_matches("پورت ").trim()
-        };
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        let host = parts.first().copied().unwrap_or("google.com");
-        let port: u16 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(443);
-        let rep = tools::port_check(host, port).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/ip" || cmd == "/whois" {
-        let target = if arg.is_empty() { "1.1.1.1" } else { &arg };
-        let rep = tools::ip_lookup(&app.tg.http, target).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/wiki" || text.starts_with("ویکی ") {
-        let q = if !arg.is_empty() {
-            arg.as_str()
-        } else {
-            text.trim_start_matches("ویکی ").trim()
-        };
-        let rep = tools::wikipedia_summary(&app.tg.http, q).await;
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/calc" || text.starts_with("حساب ") || text.starts_with("محاسبه ") {
-        let expr = if !arg.is_empty() {
-            arg.as_str()
-        } else {
-            text.trim_start_matches("حساب ")
-                .trim_start_matches("محاسبه ")
-                .trim()
-        };
-        let rep = match tools::eval_math(expr) {
-            Ok(v) => format!("🧮 <b>نتیجه محاسبه:</b>\n\n<code>{} = {}</code>", html_escape(expr), v),
-            Err(e) => format!("⚠️ خطا در فرمول: {}", html_escape(&e.to_string())),
-        };
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &rep, None)
-            .await?;
-        return Ok(());
-    }
-
-    if matches!(cmd.as_str(), "/time" | "/date" | "/cal")
-        || matches!(text.as_str(), "ساعت" | "تاریخ" | "تقویم")
-    {
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                &format!("📅 <b>تقویم شمسی و ساعت رسمی ایران:</b>\n\n<code>{}</code>", tools::now_jalali_str()),
-                None,
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/abjad" || text.starts_with("ابجد ") {
-        let q = if !arg.is_empty() {
-            arg.as_str()
-        } else {
-            text.trim_start_matches("ابجد ").trim()
-        };
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &tools::abjad_calc(q), None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/pass" || cmd == "/password" || text == "پسورد" || text == "رمز" {
-        let n: usize = arg.parse().unwrap_or(16);
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                &tools::generate_password(n),
-                None,
-            )
-            .await?;
-        return Ok(());
-    }
-
-    // ── 10. ENTERTAINMENT: FAL, JOKE, FACT, QUOTE, RIDDLE, COIN, RPS, ANON ──
-    if cmd == "/fal" || text == "فال" || text == "فال حافظ" {
-        app.tg
-            .send_html_full(
-                chat_id,
-                Some(msg.message_id),
-                None,
-                &tools::hafez_fal(),
-                None,
-                if is_group { None } else { Some(EFFECT_HEART) },
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/joke" || text == "جوک" || text == "لطیفه" {
-        app.tg
-            .send_html_full(
-                chat_id,
-                Some(msg.message_id),
-                None,
-                &tools::persian_joke(),
-                None,
-                if is_group { None } else { Some(EFFECT_PARTY) },
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/fact" || text == "دانستنی" {
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &tools::persian_fact(), None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/quote" || text == "سخن بزرگان" {
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &tools::persian_quote(), None)
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/riddle" || text == "معما" {
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &tools::persian_riddle(), None)
-            .await?;
-        return Ok(());
-    }
-
-    if matches!(cmd.as_str(), "/coin" | "/flip") || text == "سکه" || text == "شیر یا خط" {
-        let heads = rand::random::<bool>();
-        let side = if heads { "🦁 <b>شیر</b>" } else { "📜 <b>خط</b>" };
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                &format!("🪙 سکه چرخید و آمد: {}", side),
-                None,
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/rps" {
-        let kb: Keyboard = vec![vec![
-            InlineBtn::cb("🪨 سنگ", "rps:سنگ"),
-            InlineBtn::cb("📄 کاغذ", "rps:کاغذ"),
-            InlineBtn::cb("✂️ قیچی", "rps:قیچی"),
-        ]];
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                "🎮 <b>بازی سنگ، کاغذ، قیچی!</b>\nانتخاب خود را بزنید:",
-                Some(kb),
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if matches!(cmd.as_str(), "/anon" | "/harf") || text == "چت ناشناس" {
-        let tok = app.store.get_or_create_anon_token(user_id).await;
-        let link = format!("https://t.me/{}?start={}", app.cfg.bot_username, tok);
-        app.tg
-            .send_html(
-                chat_id,
-                Some(msg.message_id),
-                &format!(
-                    "💌 <b>لینک اختصاصی پیام ناشناس شما:</b>\n\n\
-                     🔗 <code>{}</code>\n\n\
-                     <i>این لینک را در بیو یا کانال/گروه خود قرار دهید؛ هرکس روی آن بزند می‌تواند بدون مشخص شدن نامش به شما پیام بفرستد!</i>",
-                    link
-                ),
-                Some(back_home_kb()),
-            )
-            .await?;
-        return Ok(());
-    }
-
-    if cmd == "/score" || cmd == "/profile" || text == "امتیاز من" || text == "پروفایل" {
-        if let Some(u) = app.store.get_user(user_id).await {
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    &format!(
-                        "👤 <b>پروفایل کاربری شما در امیر تولز:</b>\n\n\
-                         • نام: <b>{}</b>\n\
-                         • شناسه عددی: <code>{}</code>\n\
-                         • امتیاز کل: <b>{} ⭐</b>\n\
-                         • تعداد پیام‌ها: <code>{}</code>\n\
-                         • فایل‌های دانلود شده: <code>{}</code>\n\
-                         • مدل هوش مصنوعی: <code>{}</code>",
-                        html_escape(&u.first_name),
-                        u.id,
-                        u.score,
-                        u.messages,
-                        u.downloads,
-                        html_escape(u.ai_model.as_deref().unwrap_or(&app.cfg.ai_model))
-                    ),
-                    None,
-                )
-                .await?;
-        }
-        return Ok(());
-    }
-
-    if cmd == "/top" || text == "برترین ها" {
-        let top = app.store.top_users(10).await;
-        let mut lines = vec!["🏆 <b>۱۰ کاربر برتر ربات امیر تولز:</b>\n".to_string()];
-        for (i, u) in top.iter().enumerate() {
-            lines.push(format!(
-                "{}. <b>{}</b> — <code>{} ⭐</code> ({} دانلود)",
-                i + 1,
-                html_escape(&u.first_name),
-                u.score,
-                u.downloads
-            ));
-        }
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &lines.join("\n"), None)
-            .await?;
-        return Ok(());
-    }
-
-    // ── 11. GROUP MODERATION COMMANDS (RUBIKA & TELEGRAM STYLE) ──
-    if is_group {
-        let is_grp_admin = is_owner || app.tg.is_admin(chat_id, user_id).await;
-        if is_grp_admin {
-            if cmd == "/settings" || text == "تنظیمات گروه" || text == "پنل گروه" {
-                let gs = app
-                    .store
-                    .group_settings(chat_id, msg.chat.title.as_deref().unwrap_or(""))
-                    .await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        "🛡 <b>پنل مدیریت هوشمند گروه امیر تولز:</b>",
-                        Some(group_panel_kb(&gs)),
-                    )
-                    .await?;
-                return Ok(());
-            }
-            if text == "قفل لینک" {
-                app.store.update_group(chat_id, |g| g.lock_links = true).await;
-                app.tg
-                    .send_html(chat_id, Some(msg.message_id), "🔒 <b>قفل ارسال لینک فعال شد.</b>", None)
-                    .await?;
-                return Ok(());
-            }
-            if text == "بازکردن لینک" || text == "بازه لینک" {
-                app.store.update_group(chat_id, |g| g.lock_links = false).await;
-                app.tg
-                    .send_html(chat_id, Some(msg.message_id), "🔓 <b>ارسال لینک آزاد شد.</b>", None)
-                    .await?;
-                return Ok(());
-            }
-            if text == "قفل فروارد" {
-                app.store.update_group(chat_id, |g| g.lock_forwards = true).await;
-                app.tg
-                    .send_html(chat_id, Some(msg.message_id), "🔒 <b>قفل فروارد فعال شد.</b>", None)
-                    .await?;
-                return Ok(());
-            }
-            if text == "بازکردن فروارد" {
-                app.store.update_group(chat_id, |g| g.lock_forwards = false).await;
-                app.tg
-                    .send_html(chat_id, Some(msg.message_id), "🔓 <b>ارسال فروارد آزاد شد.</b>", None)
-                    .await?;
-                return Ok(());
-            }
-            if let Some(ref rep) = msg.reply_to_message {
-                if let Some(ref target_u) = rep.from {
-                    if cmd == "/ban" || text == "بن" || text == "اخراج" {
-                        let _ = app.tg.ban_member(chat_id, target_u.id).await;
-                        app.tg
-                            .send_html(
-                                chat_id,
-                                Some(msg.message_id),
-                                &format!("🔨 کاربر <b>{}</b> از گروه اخراج شد.", html_escape(&target_u.first_name)),
-                                None,
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                    if cmd == "/unban" || text == "حذف بن" {
-                        let _ = app.tg.unban_member(chat_id, target_u.id).await;
-                        app.tg
-                            .send_html(
-                                chat_id,
-                                Some(msg.message_id),
-                                &format!("✅ مسدودیت <b>{}</b> برداشته شد.", html_escape(&target_u.first_name)),
-                                None,
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                    if cmd == "/mute" || text == "سکوت" {
-                        let _ = app.tg.mute_member(chat_id, target_u.id, false).await;
-                        app.tg
-                            .send_html(
-                                chat_id,
-                                Some(msg.message_id),
-                                &format!("🔇 کاربر <b>{}</b> در حالت سکوت قرار گرفت.", html_escape(&target_u.first_name)),
-                                None,
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                    if cmd == "/unmute" || text == "حذف سکوت" {
-                        let _ = app.tg.mute_member(chat_id, target_u.id, true).await;
-                        app.tg
-                            .send_html(
-                                chat_id,
-                                Some(msg.message_id),
-                                &format!("🔊 سکوت <b>{}</b> برداشته شد.", html_escape(&target_u.first_name)),
-                                None,
-                            )
-                            .await?;
-                        return Ok(());
-                    }
-                    if cmd == "/pin" || text == "سنجاق" {
-                        let _ = app.tg.pin_message(chat_id, rep.message_id).await;
-                        app.tg
-                            .send_html(chat_id, Some(msg.message_id), "📌 پیام سنجاق شد.", None)
-                            .await?;
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    }
-
-    // ── 12. MASTER ADMIN COMMANDS (`/panel`, `/status`, `/sysinfo`, `/sh`, `/ghostban`) ──
-    if matches!(cmd.as_str(), "/status" | "/sysinfo") || text == "وضعیت" || text == "سرور" {
-        let up = app.started_at.elapsed().as_secs();
-        let (users, groups, msgs, dls) = app.store.stats().await;
-        let status_txt = format!(
-            "📊 <b>وضعیت لحظه‌ای سرور و هسته Rust امیر تولز:</b>\n\n\
-             • <b>موتور اجرایی:</b> <code>100% Pure Rust v6.0 (Tokio Async)</code> 🦀\n\
-             • <b>سیستم‌عامل:</b> <code>{} ({})</code>\n\
-             • <b>آپ‌تایم بدون وقفه:</b> <code>{}h {}m {}s</code>\n\
-             • <b>کاربران ثبت‌شده:</b> <code>{}</code>  |  <b>گروه‌ها:</b> <code>{}</code>\n\
-             • <b>کل پیام‌های پردازش‌شده:</b> <code>{}</code>\n\
-             • <b>کل فایل‌های دانلود شده:</b> <code>{}</code>\n\
-             • <b>موتور دانلود یوتیوب:</b> <code>yt-dlp + ffmpeg (فعال)</code>\n\
-             • <b>ایجنت شکارچی فایل وب:</b> <code>فعال (Multi-Stage Scraper)</code>",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            up / 3600,
-            (up % 3600) / 60,
-            up % 60,
-            users,
-            groups,
-            msgs,
-            dls
+        let txt = format!(
+            "🪙 <b>{} ({})</b>\n💰 <code>{}</code> تومان\n💵 <code>${}</code>\n\n⚡️ {}",
+            html_escape(market::coin_persian_name(sym)), sym, market::fmt_num(pi), market::fmt_num(pu), b_link
         );
-        app.tg
-            .send_html(chat_id, Some(msg.message_id), &status_txt, None)
-            .await?;
-        return Ok(());
+        results.push(json!({
+            "type": "article",
+            "id": format!("coin_{}", sym),
+            "title": format!("{}: {} تومان", market::coin_persian_name(sym), market::fmt_num(pi)),
+            "description": format!("${}", market::fmt_num(pu)),
+            "input_message_content": { "message_text": txt, "parse_mode": "HTML" }
+        }));
     }
 
-    if is_owner {
-        if matches!(cmd.as_str(), "/panel" | "/admin") || text == "پنل" || text == "پنل ادمین" {
-            let (users, groups, msgs, dls) = app.store.stats().await;
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("📢 ارسال پیام همگانی", "adm:broadcast"),
-                    InlineBtn::cb("📊 آمار کامل ربات", "adm:stats"),
-                ],
-                vec![InlineBtn::cb("🏠 بازگشت به منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    &format!(
-                        "👑 <b>پنل فرماندهی کل امیر تولز (Owner ID: <code>{}</code>):</b>\n\n\
-                         👥 کاربران: <b>{}</b> | 🛡 گروه‌ها: <b>{}</b>\n\
-                         💬 پیام‌ها: <b>{}</b> | 📥 دانلودها: <b>{}</b>\n\n\
-                         📌 <b>دستورات سریع مدیریت:</b>\n\
-                         • <code>/sh دستور لینوکس</code> (ترمینال مستقیم سرور)\n\
-                         • <code>/dl لینک مستقیم</code> (دانلود فایل به سرور و ارسال به تلگرام)\n\
-                         • <code>/ghostban آیدی</code> / <code>/unghostban آیدی</code> (روح‌بن بی‌صدا)\n\
-                         • <code>/banuser آیدی</code> / <code>/unbanuser آیدی</code>\n\
-                         • <code>/addrule قانون جدید</code> / <code>/clearrules</code>",
-                        app.cfg.owner_id, users, groups, msgs, dls
-                    ),
-                    Some(kb),
-                )
-                .await?;
-            return Ok(());
+    // Separate free-market USD and Tether clearly
+    results.push(json!({
+        "type": "article",
+        "id": "usd_free",
+        "title": format!("💵 دلار آزاد: {} تومان", market::fmt_num(snap.usd_free_irt)),
+        "description": format!("تتر: {} تومان", market::fmt_num(snap.usdt_irt)),
+        "input_message_content": {
+            "message_text": format!(
+                "💵 <b>دلار آزاد تهران:</b> <code>{}</code> تومان\n💲 <b>تتر (USDT):</b> <code>{}</code> تومان\n\n⚡️ {}",
+                market::fmt_num(snap.usd_free_irt), market::fmt_num(snap.usdt_irt), b_link
+            ),
+            "parse_mode": "HTML"
         }
+    }));
 
-        if cmd == "/ghostban" {
-            let target_id = arg
-                .parse::<i64>()
-                .ok()
-                .or_else(|| msg.reply_to_message.as_ref().and_then(|r| r.from.as_ref().map(|u| u.id)));
-            if let Some(tid) = target_id {
-                app.store.set_ghostban(tid, true).await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        &format!("👻 کاربر <code>{}</code> روح‌بن (Ghostban) شد.", tid),
-                        None,
-                    )
-                    .await?;
+    if !q.is_empty() {
+        let qe = html_escape(q);
+        results.push(json!({
+            "type": "article",
+            "id": "ask_ai",
+            "title": format!("🤖 پرسش از دستیار: {}", truncate_str(q, 35)),
+            "input_message_content": {
+                "message_text": format!("💬 «{}»\n\n⚡️ {}", qe, b_link),
+                "parse_mode": "HTML"
             }
-            return Ok(());
-        }
-
-        if cmd == "/unghostban" {
-            let target_id = arg
-                .parse::<i64>()
-                .ok()
-                .or_else(|| msg.reply_to_message.as_ref().and_then(|r| r.from.as_ref().map(|u| u.id)));
-            if let Some(tid) = target_id {
-                app.store.set_ghostban(tid, false).await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        &format!("✅ روح‌بن کاربر <code>{}</code> برداشته شد.", tid),
-                        None,
-                    )
-                    .await?;
-            }
-            return Ok(());
-        }
-
-        if cmd == "/banuser" {
-            if let Ok(tid) = arg.parse::<i64>() {
-                app.store.set_ban(tid, true).await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        &format!("⛔ کاربر <code>{}</code> مسدود شد.", tid),
-                        None,
-                    )
-                    .await?;
-            }
-            return Ok(());
-        }
-
-        if cmd == "/unbanuser" {
-            if let Ok(tid) = arg.parse::<i64>() {
-                app.store.set_ban(tid, false).await;
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        &format!("✅ کاربر <code>{}</code> رفع مسدودیت شد.", tid),
-                        None,
-                    )
-                    .await?;
-            }
-            return Ok(());
-        }
-
-        if cmd == "/addrule" && !arg.is_empty() {
-            app.store.add_rule(&arg).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg.message_id),
-                    "✅ قانون جدید به حافظه دائمی هوش مصنوعی اضافه شد.",
-                    None,
-                )
-                .await?;
-            return Ok(());
-        }
-
-        if cmd == "/clearrules" {
-            app.store.clear_rules().await;
-            app.tg
-                .send_html(chat_id, Some(msg.message_id), "🧹 تمام قوانین سفارشی پاک شدند.", None)
-                .await?;
-            return Ok(());
-        }
-
-        if matches!(cmd.as_str(), "/sh" | "/bash" | "/cmd") {
-            if arg.is_empty() {
-                app.tg
-                    .send_html(
-                        chat_id,
-                        Some(msg.message_id),
-                        "💻 مثال: <code>/sh uname -a && df -h</code>",
-                        None,
-                    )
-                    .await?;
-                return Ok(());
-            }
-            app.tg.send_action(chat_id, "typing").await;
-            let shell = if cfg!(windows) {
-                tokio::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &arg])
-                    .output()
-            } else {
-                tokio::process::Command::new("sh")
-                    .args(["-c", &arg])
-                    .output()
-            };
-            match tokio::time::timeout(Duration::from_secs(30), shell).await {
-                Ok(Ok(out)) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let combined = format!("{}{}", stdout, stderr);
-                    let clean = if combined.trim().is_empty() {
-                        "(خروجی خالی)".to_string()
-                    } else {
-                        truncate_str(combined.trim(), 3500)
-                    };
-                    app.tg
-                        .send_html(
-                            chat_id,
-                            Some(msg.message_id),
-                            &format!(
-                                "💻 <b>Exit {}:</b>\n<pre>{}</pre>",
-                                out.status.code().unwrap_or(0),
-                                html_escape(&clean)
-                            ),
-                            None,
-                        )
-                        .await?;
-                }
-                _ => {
-                    app.tg
-                        .send_html(
-                            chat_id,
-                            Some(msg.message_id),
-                            "❌ خطا یا اتمام مهلت ۳۰ ثانیه‌ای دستور.",
-                            None,
-                        )
-                        .await?;
-                }
-            }
-            return Ok(());
-        }
+        }));
     }
 
-    // ── 13. DIRECT FILE URL DETECTION (NON-YOUTUBE) ──
-    if text.starts_with("http://") || text.starts_with("https://") {
-        if agent::file_ext_of_url(&text).is_some() {
-            agent::handle_direct_download(
-                &app.tg,
-                &app.cfg,
-                &app.store,
-                chat_id,
-                user_id,
-                Some(msg.message_id),
-                &text,
-            )
-            .await?;
-            return Ok(());
-        }
-    }
-
-    // ── 14. DEFAULT: SMART AI CONVERSATION (IN PRIVATE CHAT OR WHEN `/ai` / MENTIONED IN GROUP) ──
-    if !is_group || cmd == "/ai" || cmd == "/ask" || raw_text.contains("@Game_iran_amir_bot") {
-        let prompt = if cmd == "/ai" || cmd == "/ask" {
-            arg.as_str()
-        } else {
-            text.as_str()
-        };
-        if !prompt.is_empty() {
-            app.tg.send_action(chat_id, "typing").await;
-            let ans =
-                tools::ai_chat(&app.tg.http, &app.cfg, &app.store, user_id, prompt, None).await;
-            app.tg
-                .send_html_full(
-                    chat_id,
-                    Some(msg.message_id),
-                    Some(&truncate_str(prompt, 40)),
-                    &ans,
-                    None,
-                    None,
-                )
-                .await?;
-        }
-    }
-
-    Ok(())
+    app.tg.answer_inline(&iq.id, json!(results), 5).await;
 }
 
-// ============================================================================
-// CALLBACK QUERY ROUTER
-// ============================================================================
-
-async fn handle_callback(app: &App, cb: CallbackQuery) -> Result<()> {
-    let data = cb.data.as_deref().unwrap_or("");
-    let Some(msg) = cb.message.clone() else {
+async fn handle_callback(app: &App, cb: CallbackQuery) {
+    let uid = cb.from.id;
+    let data = cb.data.clone().unwrap_or_default();
+    if app.store.is_ghost_banned(uid, app.cfg.owner_id) {
         app.tg.answer_cb(&cb.id, None, false).await;
-        return Ok(());
+        return;
+    }
+    if app.store.is_banned(uid, app.cfg.owner_id) && !matches!(data.as_str(), "btn_appeal" | "ui_cancel_appeal") {
+        app.tg.answer_cb(&cb.id, Some("🚫 حساب شما مسدود است."), true).await;
+        return;
+    }
+    let Some(ref msg) = cb.message else {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        return;
     };
     let chat_id = msg.chat.id;
     let msg_id = msg.message_id;
-    let user_id = cb.from.id;
-    let is_owner = user_id == app.cfg.owner_id;
 
-    // 1. YouTube / Media quality selection (`ytdl:<mode>:<tok>`)
-    if let Some(rest) = data.strip_prefix("ytdl:") {
-        let parts: Vec<&str> = rest.splitn(2, ':').collect();
-        if parts.len() == 2 {
-            let mode = match parts[0] {
-                "mp3" => ytdlp::MediaMode::AudioMp3,
-                "v360" => ytdlp::MediaMode::Video360,
-                "vbest" => ytdlp::MediaMode::VideoBest,
-                _ => ytdlp::MediaMode::Video720,
-            };
-            if let Some(url) = app.store.recall_url(parts[1]).await {
-                app.tg
-                    .answer_cb(&cb.id, Some("⏳ دانلود با yt-dlp آغاز شد..."), false)
-                    .await;
-                ytdlp::run_download(
-                    &app.tg, &app.cfg, &app.store, chat_id, user_id, msg_id, &url, mode,
-                )
-                .await?;
-            } else {
-                app.tg
-                    .answer_cb(&cb.id, Some("⚠️ لینک منقضی شده؛ مجدداً ارسال کنید."), true)
-                    .await;
-            }
-        }
-        return Ok(());
+    if admin::handle_admin_callback(&app.tg, &app.cfg, &app.store, &app.cloud, &app.spam, &cb.id, chat_id, msg_id, uid, &data).await {
+        return;
     }
 
-    // 2. Web File Hunter direct download button (`fhdl:<tok>`)
-    if let Some(tok) = data.strip_prefix("fhdl:") {
-        if let Some(url) = app.store.recall_url(tok).await {
-            app.tg
-                .answer_cb(&cb.id, Some("⬇️ در حال دانلود فایل به سرور..."), false)
-                .await;
-            agent::handle_direct_download(
-                &app.tg,
-                &app.cfg,
-                &app.store,
-                chat_id,
-                user_id,
-                Some(msg_id),
-                &url,
-            )
-            .await?;
-        } else {
-            app.tg
-                .answer_cb(&cb.id, Some("⚠️ لینک منقضی شده است."), true)
-                .await;
-        }
-        return Ok(());
-    }
-
-    // 3. FFmpeg Video Compression (`vcomp:<crf>:<tok>`)
-    if let Some(rest) = data.strip_prefix("vcomp:") {
-        let parts: Vec<&str> = rest.splitn(2, ':').collect();
-        if parts.len() == 2 {
-            let crf: u8 = parts[0].parse().unwrap_or(28);
-            if let Some(file_id) = app.store.recall_url(parts[1]).await {
-                app.tg
-                    .answer_cb(&cb.id, Some("🗜 فشرده‌سازی ویدیو آغاز شد..."), false)
-                    .await;
-                tools::compress_video_and_send(&app.tg, &app.cfg, chat_id, msg_id, &file_id, crf)
-                    .await?;
-            }
-        }
-        return Ok(());
-    }
-
-    // 4. Anonymous reply button (`anon_reply:<tok>`)
-    if let Some(tok) = data.strip_prefix("anon_reply:") {
-        if let Some(target_uid) = app.store.resolve_anon_token(tok).await {
-            app.store
-                .set_state(user_id, Some(format!("anon_send:{}", target_uid)))
-                .await;
-            app.tg.answer_cb(&cb.id, None, false).await;
-            app.tg
-                .send_html(
-                    chat_id,
-                    Some(msg_id),
-                    "✍️ <b>پاسخ ناشناس خود را بنویسید و ارسال کنید:</b>",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        return Ok(());
-    }
-
-    // 5. AI Model Selection (`set_aimodel:<model>`)
-    if let Some(m) = data.strip_prefix("set_aimodel:") {
-        app.store.set_user_ai_model(user_id, m).await;
-        app.tg
-            .answer_cb(
-                &cb.id,
-                Some(&format!("✅ مدل هوش مصنوعی روی {} تنظیم شد", m)),
-                false,
-            )
-            .await;
-        app.tg
-            .edit_html(
-                chat_id,
-                msg_id,
-                &format!("✅ <b>مدل هوش مصنوعی شما روی <code>{}</code> تنظیم شد!</b>\nاکنون هر سوالی دارید بپرسید.", html_escape(m)),
-                Some(back_home_kb()),
-            )
-            .await?;
-        return Ok(());
-    }
-
-    // 6. Image Model Selection (`set_imgmodel:<model>`)
-    if let Some(m) = data.strip_prefix("set_imgmodel:") {
-        app.store.set_user_image_model(user_id, m).await;
-        app.store.set_state(user_id, Some("wait_draw".into())).await;
-        app.tg
-            .answer_cb(&cb.id, Some(&format!("🎨 مدل تصویرساز: {}", m)), false)
-            .await;
-        app.tg
-            .edit_html(
-                chat_id,
-                msg_id,
-                &format!(
-                    "🎨 <b>مدل تصویرساز روی <code>{}</code> تنظیم شد!</b>\n✏️ حالا موضوع تصویر مورد نظر خود را بنویسید:",
-                    html_escape(m)
-                ),
-                Some(back_home_kb()),
-            )
-            .await?;
-        return Ok(());
-    }
-
-    // 7. TTS Voice Selection (`set_voice:<voice>`)
-    if let Some(v) = data.strip_prefix("set_voice:") {
-        app.store.set_user_tts_voice(user_id, v).await;
-        app.store.set_state(user_id, Some("wait_tts".into())).await;
-        app.tg
-            .answer_cb(&cb.id, Some("🎙 گوینده تغییر کرد"), false)
-            .await;
-        app.tg
-            .edit_html(
-                chat_id,
-                msg_id,
-                &format!(
-                    "🎙 <b>گوینده صوتی روی <code>{}</code> تنظیم شد!</b>\n✍️ حالا متن مورد نظر برای تبدیل به ویس را بفرستید:",
-                    html_escape(v)
-                ),
-                Some(back_home_kb()),
-            )
-            .await?;
-        return Ok(());
-    }
-
-    // 8. Rock-Paper-Scissors (`rps:<choice>`)
-    if let Some(choice) = data.strip_prefix("rps:") {
-        let rep = tools::play_rps(choice);
-        if rep.contains("برنده شدید") {
-            app.store.add_score(user_id, 5).await;
-        }
-        app.tg.answer_cb(&cb.id, None, false).await;
-        let kb: Keyboard = vec![
-            vec![
-                InlineBtn::cb("🪨 سنگ", "rps:سنگ"),
-                InlineBtn::cb("📄 کاغذ", "rps:کاغذ"),
-                InlineBtn::cb("✂️ قیچی", "rps:قیچی"),
-            ],
-            vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-        ];
-        app.tg.edit_html(chat_id, msg_id, &rep, Some(kb)).await?;
-        return Ok(());
-    }
-
-    // 9. Group Settings Toggles (`grp:...`)
-    if let Some(act) = data.strip_prefix("grp:") {
-        if !is_owner && !app.tg.is_admin(chat_id, user_id).await {
-            app.tg
-                .answer_cb(&cb.id, Some("⛔ فقط ادمین‌های گروه دسترسی دارند."), true)
-                .await;
-            return Ok(());
-        }
-        let gs = app
-            .store
-            .update_group(chat_id, |g| match act {
-                "toggle_links" => g.lock_links = !g.lock_links,
-                "toggle_fwds" => g.lock_forwards = !g.lock_forwards,
-                "toggle_media" => g.lock_media = !g.lock_media,
-                "toggle_welcome" => g.welcome_enabled = !g.welcome_enabled,
-                "cycle_charlimit" => {
-                    g.char_limit = match g.char_limit {
-                        100 => 250,
-                        250 => 500,
-                        500 => 0,
-                        _ => 100,
-                    };
+    // Group panel callbacks
+    if let Some(rest) = data.strip_prefix("gp_tog_") {
+        if let Some((key, cid_s)) = rest.rsplit_once('_') {
+            if let Ok(gcid) = cid_s.parse::<i64>() {
+                if !(uid == app.cfg.owner_id || app.tg.is_admin(gcid, uid).await) {
+                    app.tg.answer_cb(&cb.id, Some("⛔ ویژه ادمین گروه است."), true).await;
+                    return;
                 }
-                _ => {}
-            })
-            .await;
-        app.tg
-            .answer_cb(&cb.id, Some("✅ تنظیمات گروه بروزرسانی شد"), false)
-            .await;
-        app.tg
-            .edit_html(
-                chat_id,
-                msg_id,
-                "🛡 <b>پنل مدیریت هوشمند گروه امیر تولز:</b>",
-                Some(group_panel_kb(&gs)),
-            )
-            .await?;
-        return Ok(());
+                let gs = group::toggle_group_lock(&app.store, gcid, key);
+                app.tg.answer_cb(&cb.id, Some("✅ تنظیم اعمال شد."), false).await;
+                let _ = app.tg.edit_html(chat_id, msg_id, &format!("⚙️ <b>پنل مدیریت گروه «{}»</b>\n🔴 قفل | 🟢 آزاد", html_escape(&gs.title)), Some(group::build_group_panel_kb(gcid, &gs))).await;
+                return;
+            }
+        }
+    }
+    if data.starts_with("gp_cls_") {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        app.tg.delete(chat_id, msg_id).await;
+        return;
     }
 
-    // 10. Menu Navigation (`menu:...` & `adm:...`)
+    // Doz game move
+    if let Some(rest) = data.strip_prefix("doz_") {
+        if let Some((gid, cell_s)) = rest.rsplit_once('_') {
+            if let Ok(cell) = cell_s.parse::<usize>() {
+                if let Some((txt, kb, _done)) = app.games.move_doz(gid, uid, cell) {
+                    app.tg.answer_cb(&cb.id, None, false).await;
+                    let _ = app.tg.edit_html(chat_id, msg_id, &txt, Some(kb)).await;
+                } else {
+                    app.tg.answer_cb(&cb.id, Some("نوبت شما نیست یا خانه پر است."), false).await;
+                }
+                return;
+            }
+        }
+    }
+
+    // Per-coin custom price buttons
+    if let Some(sym) = data.strip_prefix("get_") {
+        app.tg.answer_cb(&cb.id, Some("⏳ در حال دریافت نرخ لحظه‌ای..."), false).await;
+        market::send_coin_card(&app.tg, chat_id, sym, Some(msg_id)).await;
+        return;
+    }
+    if data == "cpri_board" {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        let snap = market::fetch_market_snapshot(&app.tg.http).await;
+        let _ = app.tg.send_html(chat_id, &market::format_full_market_board(&snap), Some(msg_id), None).await;
+        return;
+    }
+    if data == "cpri_spread" || data == "cpri_bubble" {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        let snap = market::fetch_market_snapshot(&app.tg.http).await;
+        let kb = vec![vec![InlineBtn::cb("🔄 بروزرسانی", "cpri_bubble"), InlineBtn::cb("📋 تابلوی بازار", "cpri_board")]];
+        let _ = app.tg.send_html(chat_id, &market::format_spread_bubble_html(&snap), Some(msg_id), Some(kb)).await;
+        return;
+    }
+    if data == "cpri_g2m" {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        let snap = market::fetch_market_snapshot(&app.tg.http).await;
+        if snap.gold18_irt <= 0.0 {
+            let _ = app.tg.send_html(chat_id, "⚠️ نرخ طلای ۱۸ عیار الان در دسترس نیست.", Some(msg_id), None).await;
+        } else {
+            let mithqal = snap.gold18_irt * 4.3318;
+            let txt = format!(
+                "⚖️ <b>تبدیل گرم ↔ مثقال طلای ۱۸ عیار</b>\n\n• ۱ گرم: <code>{}</code> تومان\n• ۱ مثقال: <code>{}</code> تومان\n• ۱۰ گرم: <code>{}</code> تومان",
+                market::fmt_num(snap.gold18_irt), market::fmt_num(mithqal), market::fmt_num(snap.gold18_irt * 10.0)
+            );
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), Some(market::build_coin_custom_kb("GOLD18"))).await;
+        }
+        return;
+    }
+    if let Some(sym) = data.strip_prefix("cpri_conv_") {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        let snap = market::fetch_market_snapshot(&app.tg.http).await;
+        let unit_t = match sym {
+            "USD" => snap.usd_free_irt,
+            "USDT" => snap.usdt_irt,
+            "GOLD18" => snap.gold18_irt,
+            _ => snap.coins_irt.get(sym).copied().unwrap_or_else(|| snap.coins_usd.get(sym).copied().unwrap_or(0.0) * snap.usdt_irt),
+        };
+        if unit_t <= 0.0 {
+            let _ = app.tg.send_html(chat_id, "⚠️ نرخ این ارز الان در دسترس نیست.", Some(msg_id), None).await;
+        } else {
+            let samples: &[f64] = if sym == "GOLD18" { &[1.0, 2.0, 4.3318, 5.0, 10.0] } else if matches!(sym, "BTC" | "ETH") { &[0.1, 0.5, 1.0, 2.0] } else { &[1.0, 10.0, 50.0, 100.0, 1000.0] };
+            let mut out = format!("🧮 <b>تبدیل سریع {} به تومان:</b>\n\n", html_escape(sym));
+            for q in samples {
+                out.push_str(&format!("• <code>{} {}</code> = <code>{}</code> تومان\n", q, html_escape(sym), market::fmt_num(q * unit_t)));
+            }
+            let _ = app.tg.send_html(chat_id, &out, Some(msg_id), Some(market::build_coin_custom_kb(sym))).await;
+        }
+        return;
+    }
+    if let Some(rest) = data.strip_prefix("cpri_cmp_") {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        if let Some((s1, s2)) = rest.split_once('_') {
+            let snap = market::fetch_market_snapshot(&app.tg.http).await;
+            let p1 = if s1 == "USDT" { 1.0 } else { snap.coins_usd.get(s1).copied().unwrap_or(0.0) };
+            let p2 = if s2 == "USDT" { 1.0 } else { snap.coins_usd.get(s2).copied().unwrap_or(0.0) };
+            if p1 > 0.0 && p2 > 0.0 {
+                let txt = format!(
+                    "📈 <b>مقایسه {} و {}:</b>\n\n• <code>1 {}</code> = <code>{:.6} {}</code>\n• {}: <code>${}</code> | {}: <code>${}</code>",
+                    s1, s2, s1, p1 / p2, s2, s1, market::fmt_num(p1), s2, market::fmt_num(p2)
+                );
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), Some(market::build_coin_custom_kb(s1))).await;
+            }
+        }
+        return;
+    }
+    if let Some(sym) = data.strip_prefix("cpri_alert_") {
+        app.tg.answer_cb(&cb.id, None, false).await;
+        let u = if matches!(sym, "USD" | "USDT" | "GOLD18") { "تومان" } else { "دلار" };
+        let txt = format!(
+            "🔔 <b>تنظیم هشدار قیمت {}</b>\n\n<code>/alert {} &gt; قیمت</code>\n<code>/alert {} &lt; قیمت</code>\nواحد پیش‌فرض: <b>{}</b>",
+            html_escape(sym), html_escape(sym), html_escape(sym), u
+        );
+        let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), None).await;
+        return;
+    }
+
     app.tg.answer_cb(&cb.id, None, false).await;
-    match data {
-        "menu:home" => {
-            app.store.set_state(user_id, None).await;
-            let txt = welcome_text(app, &cb.from.first_name);
-            app.tg
-                .edit_html(chat_id, msg_id, &txt, Some(home_keyboard(is_owner)))
-                .await?;
+    match data.as_str() {
+        "ui_main" => {
+            let adm = app.store.is_admin_user(uid, app.cfg.owner_id);
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v7.0)</b>", Some(main_menu_kb(adm))).await;
         }
-        "menu:dl" => {
-            app.store.set_state(user_id, Some("wait_yt".into())).await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎬 <b>دانلودر مستقیم یوتیوب، اینستاگرام، تیک‌تاک و موزیک (<code>yt-dlp</code>):</b>\n\n\
-                     • کافیست <b>لینک ویدیو</b> یا <b>نام ویدیو / آهنگ</b> را همینجا بفرستید!\n\
-                     • پشتیبانی از کیفیت‌های <code>720p MP4</code>، <code>360p MP4</code>، <code>Best</code> و استخراج مستقیم <code>MP3 192kbps</code>.",
-                    Some(back_home_kb()),
-                )
-                .await?;
+        "ui_digest" => {
+            let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), None).await;
         }
-        "menu:agent" => {
-            app.store
-                .set_state(user_id, Some("wait_agent".into()))
-                .await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🕵️ <b>ایجنت هوشمند شکارچی فایل از وب (Web File Hunter):</b>\n\n\
-                     ✍️ نام هر فایلی که می‌خواهید را بنویسید تا ایجنت به صورت خودکار:\n\
-                     ۱. در موتورهای جستجو و مخازن فایل بگردد\n\
-                     ۲. وارد سایت‌ها شود و لینک دانلود مستقیم (<code>PDF</code>, <code>MP3</code>, <code>APK</code>, <code>ZIP</code>, <code>MP4</code>, <code>EPUB</code>, <code>SRT</code>) را استخراج کند\n\
-                     ۳. فایل را روی سرور دانلود کرده و مستقیماً در همین چت برایتان بفرستد!\n\n\
-                     👇 <i>همین الان نام فایل، کتاب، برنامه یا آهنگ مورد نظر را تایپ کنید:</i>",
-                    Some(back_home_kb()),
-                )
-                .await?;
+        "ui_weather" => {
+            let txt = innovations::weather_report(&app.tg.http, "Tehran").await;
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), None).await;
         }
-        "menu:market" => {
-            let board = tools::format_full_market_board(&app.tg.http).await;
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("🔄 بروزرسانی مجدد", "menu:market")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg.edit_html(chat_id, msg_id, &board, Some(kb)).await?;
+        "ui_fal" => {
+            let _ = app.tg.send_html(chat_id, &innovations::hafez_fal(), Some(msg_id), None).await;
         }
-        "menu:ai" => {
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("🧠 انتخاب مدل هوش مصنوعی", "menu:ai_models"),
-                    InlineBtn::cb("🎨 ساخت تصویر (۱۸ مدل Flux)", "menu:img_models"),
-                ],
-                vec![InlineBtn::cb("🧹 پاکسازی حافظه چت", "ai:clear")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🧠 <b>مرکز هوش مصنوعی و تصویرساز امیر تولز:</b>\n\n\
-                     • برای گفتگو با هوش مصنوعی کافیست هر سوالی دارید مستقیماً بنویسید.\n\
-                     • برای ترجمه: <code>/tr متن</code>  |  برای خلاصه‌سازی: <code>/summary متن</code>\n\
-                     • برای ساخت تصویر: <code>عکس یک قلعه باستانی در مه</code>",
-                    Some(kb),
-                )
-                .await?;
+        "ui_games" => {
+            let (_id, txt, kb) = app.games.new_doz(uid);
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg_id), Some(kb)).await;
         }
-        "menu:ai_models" => {
-            let mut kb: Keyboard = Vec::new();
-            for chunk in tools::AI_MODELS.chunks(2) {
-                let row: Vec<InlineBtn> = chunk
-                    .iter()
-                    .map(|(id, label)| InlineBtn::cb(*label, format!("set_aimodel:{}", id)))
-                    .collect();
-                kb.push(row);
-            }
-            kb.push(vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")]);
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🧠 <b>مدل هوش مصنوعی مورد نظر خود را انتخاب کنید:</b>",
-                    Some(kb),
-                )
-                .await?;
+        "ui_anon" => {
+            let tok = app.store.get_or_create_anon_token(uid);
+            let link = format!("https://t.me/{}?start=anon_{}", app.cfg.bot_username, tok);
+            let _ = app.tg.send_html(chat_id, &format!("📩 <b>لینک پیام ناشناس شما:</b>\n<code>{}</code>", html_escape(&link)), Some(msg_id), None).await;
         }
-        "menu:img_models" => {
-            let mut kb: Keyboard = Vec::new();
-            for chunk in tools::IMAGE_MODELS.chunks(2) {
-                let row: Vec<InlineBtn> = chunk
-                    .iter()
-                    .map(|(id, label)| InlineBtn::cb(*label, format!("set_imgmodel:{}", id)))
-                    .collect();
-                kb.push(row);
-            }
-            kb.push(vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")]);
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎨 <b>مدل تصویرساز هوش مصنوعی را انتخاب کنید:</b>",
-                    Some(kb),
-                )
-                .await?;
+        "ui_help" => {
+            let _ = app.tg.send_html(chat_id, help_text(), Some(msg_id), None).await;
         }
-        "ai:clear" => {
-            app.store.clear_history(user_id).await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🧹 <b>حافظه گفتگوی هوش مصنوعی شما پاکسازی شد.</b>",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "menu:tts" => {
-            let mut kb: Keyboard = Vec::new();
-            for (id, label) in tools::TTS_VOICES {
-                kb.push(vec![InlineBtn::cb(*label, format!("set_voice:{}", id))]);
-            }
-            kb.push(vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")]);
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎙 <b>استودیو تبدیل متن به گفتار عصبی (TTS):</b>\nگوینده مورد نظر خود را انتخاب کنید:",
-                    Some(kb),
-                )
-                .await?;
-        }
-        "menu:media" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("🎬 ساخت پادکست تصویری هوشمند", "media:podcast")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🗜 <b>استودیو ویدیو و پادکست امیر تولز:</b>\n\n\
-                     • <b>کم‌حجم کردن ویدیو:</b> کافیست هر ویدیویی را برای ربات بفرستید تا دکمه‌های فشرده‌سازی <code>FFmpeg</code> نمایش داده شود!\n\
-                     • <b>پادکست تصویری:</b> ترکیب خودکار کاور هوش مصنوعی + نریشن صوتی در قالب ویدیوی MP4.",
-                    Some(kb),
-                )
-                .await?;
-        }
-        "media:podcast" => {
-            app.store
-                .set_state(user_id, Some("wait_podcast".into()))
-                .await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎬 لطفاً متن یا موضوع پادکست تصویری را بنویسید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "menu:tools" => {
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("🌤 هواشناسی زنده", "tool:weather"),
-                    InlineBtn::cb("📱 ساخت بارکد QR", "tool:qr"),
-                ],
-                vec![
-                    InlineBtn::cb("📅 تقویم شمسی و ساعت", "tool:time"),
-                    InlineBtn::cb("🔐 تولید رمز عبور امن", "tool:pass"),
-                ],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🛠 <b>جعبه ابزار مهندسی و شبکه امیر تولز:</b>\n\n\
-                     • <code>/weather شهر</code> — هواشناسی ماهواره‌ای\n\
-                     • <code>/qr متن</code> — تولید بارکد QR\n\
-                     • <code>/ping دامنه</code> — تست پینگ TCP\n\
-                     • <code>/dns دامنه</code> — استخراج رکوردهای DNS\n\
-                     • <code>/port دامنه 443</code> — اسکن پورت\n\
-                     • <code>/ip آی‌پی یا دامنه</code> — اطلاعات دیتاسنتر و کشور\n\
-                     • <code>/wiki موضوع</code> — خلاصه ویکی‌پدیا\n\
-                     • <code>/calc (25*4)+10</code> — ماشین‌حساب مهندسی\n\
-                     • <code>/abjad متن</code> — محاسبه ابجد کبیر و صغیر",
-                    Some(kb),
-                )
-                .await?;
-        }
-        "tool:weather" => {
-            app.store
-                .set_state(user_id, Some("wait_weather".into()))
-                .await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🌤 نام شهر مورد نظر را بنویسید (مثال: <code>تهران</code>، <code>مشهد</code>، <code>لندن</code>):",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "tool:qr" => {
-            app.store.set_state(user_id, Some("wait_qr".into())).await;
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "📱 متن یا لینک مورد نظر برای ساخت بارکد QR را بفرستید:",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "tool:time" => {
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    &format!("📅 <b>تقویم شمسی و ساعت ایران:</b>\n\n<code>{}</code>", tools::now_jalali_str()),
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "tool:pass" => {
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    &tools::generate_password(16),
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "menu:fun" => {
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("📖 فال حافظ شیرازی", "fun:fal"),
-                    InlineBtn::cb("😄 جوک و لطیفه", "fun:joke"),
-                ],
-                vec![
-                    InlineBtn::cb("💡 آیا می‌دانستید؟", "fun:fact"),
-                    InlineBtn::cb("🧩 معمای روز", "fun:riddle"),
-                ],
-                vec![
-                    InlineBtn::cb("✨ سخن بزرگان", "fun:quote"),
-                    InlineBtn::cb("🎮 سنگ کاغذ قیچی", "fun:rps"),
-                ],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎭 <b>سرگرمی، فال حافظ و بازی‌های امیر تولز:</b>",
-                    Some(kb),
-                )
-                .await?;
-        }
-        "fun:fal" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("📖 نیت مجدد و فال جدید", "fun:fal")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(chat_id, msg_id, &tools::hafez_fal(), Some(kb))
-                .await?;
-        }
-        "fun:joke" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("😄 جوک بعدی", "fun:joke")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(chat_id, msg_id, &tools::persian_joke(), Some(kb))
-                .await?;
-        }
-        "fun:fact" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("💡 دانستنی بعدی", "fun:fact")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(chat_id, msg_id, &tools::persian_fact(), Some(kb))
-                .await?;
-        }
-        "fun:riddle" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("🧩 معمای بعدی", "fun:riddle")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(chat_id, msg_id, &tools::persian_riddle(), Some(kb))
-                .await?;
-        }
-        "fun:quote" => {
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("✨ جمله بعدی", "fun:quote")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(chat_id, msg_id, &tools::persian_quote(), Some(kb))
-                .await?;
-        }
-        "fun:rps" => {
-            let kb: Keyboard = vec![
-                vec![
-                    InlineBtn::cb("🪨 سنگ", "rps:سنگ"),
-                    InlineBtn::cb("📄 کاغذ", "rps:کاغذ"),
-                    InlineBtn::cb("✂️ قیچی", "rps:قیچی"),
-                ],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🎮 <b>بازی سنگ، کاغذ، قیچی:</b>\nیکی را انتخاب کنید:",
-                    Some(kb),
-                )
-                .await?;
-        }
-        "menu:group" => {
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    "🛡 <b>سیستم ضد اسپم و مدیریت گروه امیر تولز:</b>\n\n\
-                     ۱. ربات را در گروه خود ادمین کنید.\n\
-                     ۲. دستور <code>/settings</code> یا <code>تنظیمات گروه</code> را در گروه بفرستید تا پنل شیشه‌ای قفل‌ها باز شود.\n\
-                     ۳. دستورات سریع ادمین در گروه:\n\
-                     • <code>قفل لینک</code> / <code>بازکردن لینک</code>\n\
-                     • <code>قفل فروارد</code> / <code>بازکردن فروارد</code>\n\
-                     • ریپلای روی پیام کاربر: <code>بن</code>، <code>حذف بن</code>، <code>سکوت</code>، <code>حذف سکوت</code>، <code>سنجاق</code>\n\
-                     • محدودیت خودکار ۱۰۰ کاراکتر برای اعضای عادی (ادمین‌ها و مالک ربات معاف هستند).",
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "menu:anon" => {
-            let tok = app.store.get_or_create_anon_token(user_id).await;
-            let link = format!("https://t.me/{}?start={}", app.cfg.bot_username, tok);
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
+        _ => {}
+    }
+}
+
+fn help_text() -> &'static str {
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v7.0)</b>\n\n\
+     💹 <b>بازار و ابزارهای مالی:</b>\n\
+     • <code>دلار</code> | <code>تتر</code> | <code>طلا</code> | <code>BTC</code> — کارت و دکمه‌های اختصاصی\n\
+     • <code>/bubble</code> — تحلیل اختلاف دلار آزاد/تتر و حباب طلای ۱۸\n\
+     • <code>/alert BTC &gt; 105000</code> | <code>/alert list</code> | <code>/alert del شماره</code>\n\
+     • <code>/split 1250000 4</code> — محاسبه دونگ\n\
+     • <code>/loan 100000000 23 36</code> — محاسبه قسط وام\n\n\
+     ✨ <b>ابزارهای هوشمند:</b>\n\
+     • <code>/digest</code> — خلاصه امروز (تاریخ، هوا، بازار، خبر، یادآورها)\n\
+     • <code>/focus 25 نام‌کار</code> — تایمر تمرکز\n\
+     • <code>/agent سوال</code> — هسته دستیار با ابزارهای زنده | <code>/date</code> | <code>/remind دقیقه متن</code>\n\
+     • <code>/weather شهر</code> | <code>/news</code> | <code>/wiki موضوع</code> | <code>/ip آدرس</code>\n\
+     • <code>/calc عبارت</code> | <code>/unit 5 جریب m2</code> | <code>/qr متن</code> | <code>/pass 16</code> | <code>/sha متن</code> | <code>/abjad متن</code>\n\
+     • <code>/search عبارت</code> | <code>/dl لینک</code> | <code>/gh owner/repo</code> | <code>/tempmail</code>\n\
+     • <code>/fal</code> | <code>/joke</code> | <code>/quote</code> | <code>/doz</code> | <code>/rps سنگ</code> | <code>/flip</code> | <code>/dice</code> | <code>/quiz</code>\n\n\
+     🛡 <b>مدیریت و ضداسپم:</b>\n\
+     • گروه: <code>فعال</code>، <code>پنل</code>، <code>اخطار</code>، <code>سکوت</code>، <code>بن</code>، <code>پاکسازی</code>، <code>فیلتر</code>\n\
+     • مدیر: <code>/panel</code>، <code>/spamcfg</code>، <code>/spamlist</code>، <code>/ban</code>، <code>/unban</code>، <code>/ghostban</code>، <code>/unghostban</code>، <code>/sh</code>"
+}
+
+async fn handle_message(app: &App, msg: Message) {
+    let Some(ref user) = msg.from else { return };
+    if user.is_bot {
+        return;
+    }
+    let uid = user.id;
+    let chat_id = msg.chat.id;
+    let is_private = msg.chat.kind == "private";
+    let uname = user.username.as_deref().unwrap_or(&user.first_name);
+    let body = msg.body().trim().to_string();
+
+    // 1. Existing permanent or temporary Ghost-Ban -> complete silence
+    if app.store.is_ghost_banned(uid, app.cfg.owner_id) {
+        return;
+    }
+
+    // 2. Automatic Anti-Spam Temp Ghost-Ban shield (exempts owner & bot admins)
+    if let Some((reason, mins, notify)) = app.spam.check_and_record(
+        &app.store,
+        app.cfg.owner_id,
+        uid,
+        &body,
+        is_private,
+        &app.spam_defaults,
+    ) {
+        if notify {
+            let kb = vec![vec![
+                InlineBtn::cb("✅ رفع بن فوری", format!("adm_tgb_unban_{}", uid)),
+                InlineBtn::cb("♾ دائمی کردن", format!("adm_tgb_perm_{}", uid)),
+            ]];
+            let _ = app
+                .tg
+                .send_html(
+                    app.cfg.owner_id,
                     &format!(
-                        "💌 <b>لینک اختصاصی چت ناشناس شما:</b>\n\n\
-                         🔗 <code>{}</code>\n\n\
-                         <i>هرکس روی این لینک کلیک کند می‌تواند به صورت کاملاً ناشناس به شما پیام بفرستد و شما هم می‌توانید با دکمه شیشه‌ای به او پاسخ دهید!</i>",
-                        link
+                        "🛡 <b>بن خاموش موقت خودکار (ضداسپم)</b>\n\n👤 کاربر: <code>{}</code>\n⏳ مدت: <b>{} دقیقه</b>\n📝 دلیل: {}",
+                        uid, mins, html_escape(&reason)
                     ),
-                    Some(back_home_kb()),
-                )
-                .await?;
-        }
-        "menu:admin" | "adm:stats" if is_owner => {
-            let (users, groups, msgs, dls) = app.store.stats().await;
-            let kb: Keyboard = vec![
-                vec![InlineBtn::cb("📢 ارسال پیام همگانی", "adm:broadcast")],
-                vec![InlineBtn::cb("🏠 منوی اصلی", "menu:home")],
-            ];
-            app.tg
-                .edit_html(
-                    chat_id,
-                    msg_id,
-                    &format!(
-                        "👑 <b>پنل مدیریت کل امیر تولز:</b>\n\n\
-                         • کاربران کل: <b>{}</b>\n\
-                         • گروه‌های فعال: <b>{}</b>\n\
-                         • کل پیام‌ها: <b>{}</b>\n\
-                         • کل دانلودها: <b>{}</b>\n\n\
-                         💻 دستورات ادمین: <code>/sh</code>، <code>/dl</code>، <code>/ghostban</code>، <code>/unghostban</code>، <code>/banuser</code>، <code>/addrule</code>",
-                        users, groups, msgs, dls
-                    ),
+                    None,
                     Some(kb),
                 )
-                .await?;
-        }
-        "adm:broadcast" if is_owner => {
-            app.store
-                .set_state(user_id, Some("wait_broadcast".into()))
                 .await;
-            app.tg
-                .edit_html(
+        }
+        return;
+    }
+
+    // 3. Regular ban check (groups ignore silently)
+    if app.store.is_banned(uid, app.cfg.owner_id) {
+        if is_private {
+            let _ = app.tg.send_html(chat_id, "🚫 حساب کاربری شما در ربات مسدود شده است.", Some(msg.message_id), None).await;
+        }
+        return;
+    }
+
+    app.store.touch_user(uid, uname);
+    if !is_private {
+        app.store.track_group_message(chat_id, uid, msg.message_id);
+        if group::enforce_group_locks(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
+            return;
+        }
+        if group::handle_group_admin_text(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
+            return;
+        }
+    }
+
+    // 4. Anonymous message reply state
+    if let Some((st, data)) = app.store.get_state(uid) {
+        if st == "waiting_anon" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            if let Ok(target) = data.parse::<i64>() {
+                let _ = app.tg.send_html(target, &format!("📩 <b>پیام ناشناس جدید:</b>\n\n{}", html_escape(&body)), None, None).await;
+                let _ = app.tg.send_html(chat_id, "✅ پیام ناشناس ارسال شد.", Some(msg.message_id), None).await;
+            }
+            return;
+        }
+    }
+
+    let is_bot_admin = app.store.is_admin_user(uid, app.cfg.owner_id);
+    let low = body.to_lowercase();
+    let parts: Vec<&str> = body.split_whitespace().collect();
+    let cmd = parts.first().map(|s| s.split('@').next().unwrap_or(s).to_lowercase()).unwrap_or_default();
+    let args = if parts.len() > 1 { parts[1..].join(" ") } else { String::new() };
+
+    // 5. Commands
+    match cmd.as_str() {
+        "/start" => {
+            if let Some(tok) = args.strip_prefix("anon_") {
+                if let Some(target) = app.store.resolve_anon_token(tok) {
+                    app.store.set_state(uid, Some("waiting_anon"), &target.to_string());
+                    let _ = app.tg.send_html(chat_id, "✍️ پیام ناشناس خود را بنویسید:", Some(msg.message_id), None).await;
+                    return;
+                }
+            }
+            let _ = app
+                .tg
+                .send_html_full(
                     chat_id,
-                    msg_id,
-                    "📢 <b>متن پیام همگانی را ارسال کنید تا برای تمامی کاربران ربات ارسال شود:</b>",
-                    Some(back_home_kb()),
+                    "سلام! به <b>Amir Tools (نسخه Rust v7.0)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    Some(msg.message_id),
+                    Some(main_menu_kb(is_bot_admin)),
+                    Some(EFFECT_PARTY),
+                    true,
                 )
-                .await?;
+                .await;
+            return;
+        }
+        "/help" => {
+            let _ = app.tg.send_html(chat_id, help_text(), Some(msg.message_id), Some(main_menu_kb(is_bot_admin))).await;
+            return;
+        }
+        "/panel" | "/admin" if is_private => {
+            if !is_bot_admin {
+                let _ = app.tg.send_html(chat_id, "⛔ دسترسی ویژه مدیریت ربات است.", Some(msg.message_id), None).await;
+                return;
+            }
+            let (u, g, b, d) = app.store.counts();
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v7.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
+            return;
+        }
+        "/sh" => {
+            admin::run_owner_shell(&app.tg, &app.cfg, chat_id, uid, &args, msg.message_id).await;
+            return;
+        }
+        "/spamlist" if is_bot_admin => {
+            let rows = app.store.list_temp_ghost_bans(20);
+            let now = now_secs() as i64;
+            let txt = if rows.is_empty() {
+                "📭 لیست بن خاموش موقت خالی است.".to_string()
+            } else {
+                rows.iter()
+                    .map(|r| format!("• <code>{}</code> | {} دقیقه | {} ({})", r.user_id, ((r.until_ts - now + 59) / 60).max(1), r.hits, html_escape(&r.reason)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/spamcfg" if is_bot_admin => {
+            if parts.len() == 1 {
+                let _ = app.tg.send_html(chat_id, &admin::format_spam_cfg(&app.store, &app.spam_defaults, &app.spam), Some(msg.message_id), None).await;
+            } else if matches!(parts[1].to_lowercase().as_str(), "on" | "off") {
+                app.store.set_cfg("spam_gb_enabled", &parts[1].to_lowercase());
+                let _ = app.tg.send_html(chat_id, "✅ وضعیت ضداسپم به‌روزرسانی شد.", Some(msg.message_id), None).await;
+            } else if parts.len() >= 4 {
+                if let (Some(c), Some(w), Some(m)) = (innovations::parse_num_fa(parts[1]), innovations::parse_num_fa(parts[2]), innovations::parse_num_fa(parts[3])) {
+                    app.store.set_cfg("spam_gb_count", &(c as i64).clamp(3, 30).to_string());
+                    app.store.set_cfg("spam_gb_window_sec", &(w as i64).clamp(3, 60).to_string());
+                    app.store.set_cfg("spam_gb_minutes", &(m as i64).clamp(1, 180).to_string());
+                    let _ = app.tg.send_html(chat_id, "✅ تنظیمات ضداسپم ذخیره شد.", Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/ban" if is_bot_admin => {
+            if let Ok(t) = args.parse::<i64>() {
+                if !app.store.ban_and_purge_user(t, app.cfg.owner_id) {
+                    let _ = app.tg.send_html(chat_id, "❌ مالک ربات قابل مسدودسازی نیست.", Some(msg.message_id), None).await;
+                } else {
+                    let _ = app.tg.send_html(chat_id, &format!("🚫 کاربر <code>{}</code> مسدود و پاکسازی شد.", t), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/unban" if is_bot_admin => {
+            if let Ok(t) = args.parse::<i64>() {
+                app.store.unban_user(t);
+                let _ = app.tg.send_html(chat_id, &format!("✅ کاربر <code>{}</code> رفع مسدودیت شد.", t), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/ghostban" if is_bot_admin => {
+            let tid = args.parse::<i64>().ok().or_else(|| app.store.lookup_uid_by_username(&args));
+            if let Some(t) = tid {
+                if !app.store.ghost_ban_permanent(t, "دستور ادمین", uid, app.cfg.owner_id) {
+                    let _ = app.tg.send_html(chat_id, "❌ مالک ربات قابل بن خاموش نیست.", Some(msg.message_id), None).await;
+                } else {
+                    let _ = app.tg.send_html(chat_id, &format!("👻 کاربر <code>{}</code> به بن خاموش دائمی افزوده شد.", t), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/unghostban" if is_bot_admin => {
+            if let Ok(t) = args.parse::<i64>() {
+                app.store.unghost_ban_permanent(t);
+                app.store.clear_temp_ghost_ban(t);
+                let _ = app.tg.send_html(chat_id, &format!("✅ کاربر <code>{}</code> از بن خاموش خارج شد.", t), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/bubble" => {
+            let snap = market::fetch_market_snapshot(&app.tg.http).await;
+            let _ = app.tg.send_html(chat_id, &market::format_spread_bubble_html(&snap), Some(msg.message_id), None).await;
+            return;
+        }
+        "/digest" => {
+            let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/alert" => {
+            if parts.len() == 1 || parts[1].eq_ignore_ascii_case("list") {
+                let list = app.store.list_active_price_alerts(Some(uid));
+                let txt = if list.is_empty() {
+                    "🔔 هشدار فعالی ندارید. نمونه: <code>/alert BTC &gt; 105000</code>".to_string()
+                } else {
+                    list.iter()
+                        .map(|a| format!("• #{} <b>{}</b> {} <code>{}</code> {}", a.id, a.sym, if a.direction == "above" { "≥" } else { "≤" }, market::fmt_num(a.target_val), a.unit))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            } else if parts[1].eq_ignore_ascii_case("del") && parts.len() >= 3 {
+                if let Some(id) = innovations::parse_num_fa(parts[2]) {
+                    app.store.delete_price_alert(id as i64, uid);
+                    let _ = app.tg.send_html(chat_id, "🗑 هشدار حذف شد.", Some(msg.message_id), None).await;
+                }
+            } else if parts.len() >= 4 {
+                if let (Some(sym), Some(tv)) = (market::parse_coin_alias(parts[1]), innovations::parse_num_fa(parts[3])) {
+                    if tv > 0.0 {
+                        let dir = if matches!(parts[2], ">" | ">=" | "بالا") { "above" } else { "below" };
+                        let unit = if matches!(sym, "USD" | "USDT" | "GOLD18") { "IRT" } else { "USDT" };
+                        app.store.add_price_alert(uid, chat_id, sym, dir, tv, unit);
+                        let _ = app.tg.send_html(chat_id, &format!("✅ هشدار ثبت شد: <b>{}</b> {} <code>{}</code> {}", sym, if dir == "above" { "≥" } else { "≤" }, market::fmt_num(tv), unit), Some(msg.message_id), None).await;
+                    }
+                }
+            }
+            return;
+        }
+        "/split" => {
+            if parts.len() >= 3 {
+                if let (Some(tot), Some(ppl)) = (innovations::parse_num_fa(parts[1]), innovations::parse_num_fa(parts[2])) {
+                    let (t, n, each, rem) = innovations::calc_bill_split(tot, ppl.max(1.0) as usize);
+                    let txt = format!("🧾 <b>محاسبه دونگ:</b>\n• کل: <code>{}</code> تومان\n• نفرات: <b>{}</b>\n• سهم هر نفر: <code>{}</code> تومان{}", market::fmt_num(t as f64), n, market::fmt_num(each as f64), if rem != 0 { format!("\n(اختلاف گرد کردن: {} ت)", rem) } else { String::new() });
+                    let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+                    return;
+                }
+            }
+            let _ = app.tg.send_html(chat_id, "نمونه: <code>/split 1250000 4</code>", Some(msg.message_id), None).await;
+            return;
+        }
+        "/loan" => {
+            if parts.len() >= 4 {
+                if let (Some(p), Some(r), Some(m)) = (innovations::parse_num_fa(parts[1]), innovations::parse_num_fa(parts[2]), innovations::parse_num_fa(parts[3])) {
+                    let (mo, tot, intr) = innovations::calc_loan_installment(p, r, m.max(1.0) as usize);
+                    let txt = format!("🏦 <b>قسط وام:</b>\n• ماهانه: <code>{}</code> تومان\n• بازپرداخت کل: <code>{}</code> تومان\n• سود کل: <code>{}</code> تومان", market::fmt_num(mo as f64), market::fmt_num(tot as f64), market::fmt_num(intr as f64));
+                    let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+                    return;
+                }
+            }
+            let _ = app.tg.send_html(chat_id, "نمونه: <code>/loan 100000000 23 36</code>", Some(msg.message_id), None).await;
+            return;
+        }
+        "/focus" => {
+            let mins = parts.get(1).and_then(|s| innovations::parse_num_fa(s)).unwrap_or(25.0).clamp(1.0, 180.0);
+            let lbl = if parts.len() > 2 { parts[2..].join(" ") } else { "پایان جلسه تمرکز".to_string() };
+            app.store.add_reminder(uid, chat_id, &format!("⏱ {}", lbl), now_secs() + mins * 60.0);
+            let _ = app.tg.send_html(chat_id, &format!("⏱ تایمر تمرکز <b>{} دقیقه</b> تنظیم شد.", mins as i64), Some(msg.message_id), None).await;
+            return;
+        }
+        "/unit" => {
+            if parts.len() >= 4 {
+                if let Some(v) = innovations::parse_num_fa(parts[1]) {
+                    if let Some(res) = innovations::convert_unit(v, parts[2], parts[3]) {
+                        let _ = app.tg.send_html(chat_id, &format!("📐 <code>{} {}</code> = <code>{} {}</code>", v, html_escape(parts[2]), market::fmt_num(res), html_escape(parts[3])), Some(msg.message_id), None).await;
+                        return;
+                    }
+                }
+            }
+            let _ = app.tg.send_html(chat_id, "نمونه: <code>/unit 2 جریب m2</code>", Some(msg.message_id), None).await;
+            return;
+        }
+        "/calc" => {
+            let res = innovations::eval_safe_math(&args)
+                .map(|v| format!("🧮 <code>{}</code> = <b>{}</b>", html_escape(&args), v))
+                .unwrap_or_else(|_| "⚠️ عبارت ریاضی نامعتبر است.".to_string());
+            let _ = app.tg.send_html(chat_id, &res, Some(msg.message_id), None).await;
+            return;
+        }
+        "/weather" => {
+            let city = if args.is_empty() { "Tehran" } else { &args };
+            let _ = app.tg.send_html(chat_id, &innovations::weather_report(&app.tg.http, city).await, Some(msg.message_id), None).await;
+            return;
+        }
+        "/news" => {
+            let txt = innovations::fetch_latest_news_text(&app.tg.http, 6).await;
+            let _ = app.tg.send_html(chat_id, if txt.is_empty() { "خبری در دسترس نیست." } else { &txt }, Some(msg.message_id), None).await;
+            return;
+        }
+        "/wiki" => {
+            let _ = app.tg.send_html(chat_id, &innovations::wikipedia_summary(&app.tg.http, &args).await, Some(msg.message_id), None).await;
+            return;
+        }
+        "/ip" => {
+            let _ = app.tg.send_html(chat_id, &innovations::ip_lookup(&app.tg.http, &args, is_bot_admin, app.cfg.security_shield).await, Some(msg.message_id), None).await;
+            return;
+        }
+        "/qr" => {
+            if let Ok(png) = innovations::make_qr_png(&args) {
+                let _ = app.tg.send_photo_bytes(chat_id, png, "qr.png", "📱 کد QR شما", Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/pass" => {
+            let len = args.parse::<usize>().unwrap_or(16);
+            let _ = app.tg.send_html(chat_id, &format!("🔐 <code>{}</code>", html_escape(&innovations::generate_password(len))), Some(msg.message_id), None).await;
+            return;
+        }
+        "/sha" => {
+            let _ = app.tg.send_html(chat_id, &format!("<code>{}</code>", innovations::sha256_hex(&args)), Some(msg.message_id), None).await;
+            return;
+        }
+        "/abjad" => {
+            let _ = app.tg.send_html(chat_id, &innovations::abjad_calc(&args), Some(msg.message_id), None).await;
+            return;
+        }
+        "/search" => {
+            let res = web_tools::ddg_search(&app.tg.http, &args, 5).await;
+            let txt = if res.is_empty() {
+                "نتیجه‌ای یافت نشد.".to_string()
+            } else {
+                res.iter()
+                    .map(|(t, u, _s)| format!("• <a href=\"{}\">{}</a>", html_escape(u), html_escape(t)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/gh" => {
+            let repo = parts.get(1).copied().unwrap_or("");
+            let path = parts.get(2).copied().unwrap_or("");
+            let _ = app.tg.send_html(chat_id, &web_tools::gh_list_repo(&app.tg.http, &app.cfg, repo, path, is_bot_admin).await, Some(msg.message_id), None).await;
+            return;
+        }
+        "/tempmail" => {
+            match web_tools::create_ephemeral_tempmail().await {
+                Ok((email, _sid)) => {
+                    let _ = app.tg.send_html(chat_id, &format!("📧 ایمیل موقت اختصاصی:\n<code>{}</code>", html_escape(&email)), Some(msg.message_id), None).await;
+                }
+                Err(_) => {
+                    let _ = app.tg.send_html(chat_id, "⚠️ سرویس ایمیل موقت الان در دسترس نیست.", Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/dl" => {
+            app.tg.send_action(chat_id, "upload_document").await;
+            let res = if web_tools::detect_media_url(&args).is_some() {
+                web_tools::download_media_ytdlp(&app.tg, &app.cfg, chat_id, &args, false, is_bot_admin, Some(msg.message_id)).await
+            } else {
+                web_tools::download_url_and_send(&app.tg, &app.cfg, chat_id, &args, is_bot_admin, Some(msg.message_id)).await
+            };
+            match res {
+                Ok(()) => app.store.inc_download(uid),
+                Err(e) => {
+                    let _ = app.tg.send_html(chat_id, &html_escape(&e.to_string()), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/fal" => { let _ = app.tg.send_html(chat_id, &innovations::hafez_fal(), Some(msg.message_id), None).await; return; }
+        "/joke" => { let _ = app.tg.send_html(chat_id, innovations::persian_joke(), Some(msg.message_id), None).await; return; }
+        "/quote" => { let _ = app.tg.send_html(chat_id, innovations::persian_quote(), Some(msg.message_id), None).await; return; }
+        "/rps" => { let _ = app.tg.send_html(chat_id, &games::play_rps(&args), Some(msg.message_id), None).await; return; }
+        "/flip" => { let _ = app.tg.send_html(chat_id, games::coin_flip(), Some(msg.message_id), None).await; return; }
+        "/quiz" => { let (q, _) = games::random_quiz(); let _ = app.tg.send_html(chat_id, &q, Some(msg.message_id), None).await; return; }
+        "/doz" => { let (_id, t, kb) = app.games.new_doz(uid); let _ = app.tg.send_html(chat_id, &t, Some(msg.message_id), Some(kb)).await; return; }
+        "/dice" => {
+            let left = app.games.dice_cooldown_left(uid, 8.0);
+            if left > 0 {
+                let _ = app.tg.send_html(chat_id, &format!("⏳ لطفاً {} ثانیه صبر کنید.", left), Some(msg.message_id), None).await;
+                return;
+            }
+            let _ = app.tg.call("sendDice", &json!({"chat_id": chat_id, "reply_parameters": {"message_id": msg.message_id, "allow_sending_without_reply": true}})).await;
+            return;
+        }
+        "/agent" | "/hermes" if !args.is_empty() => {
+            app.tg.send_action(chat_id, "typing").await;
+            let ans = ai::core_run_agent(&app.tg.http, &app.cfg, &app.store, uid, &args, is_bot_admin).await;
+            let _ = app.tg.send_html_full(chat_id, &html_escape(&ans), Some(msg.message_id), None, Some(EFFECT_FIRE), true).await;
+            return;
+        }
+        "/corestat" if is_bot_admin => {
+            let _ = app.tg.send_html(chat_id, &html_escape(&app.store.core_stats_text()), Some(msg.message_id), None).await;
+            return;
+        }
+        "/date" => {
+            let _ = app.tg.send_html(chat_id, &format!("📅 <b>تاریخ و ساعت ایران:</b>\n<code>{}</code>", innovations::now_jalali_str()), Some(msg.message_id), None).await;
+            return;
+        }
+        "/remind" => {
+            if let Some(mins) = parts.get(1).and_then(|s| innovations::parse_num_fa(s)).filter(|v| *v > 0.0 && *v <= 43200.0) {
+                let note = if parts.len() > 2 { parts[2..].join(" ") } else { "یادآور".to_string() };
+                app.store.add_reminder(uid, chat_id, &note, now_secs() + mins * 60.0);
+                let _ = app.tg.send_html(chat_id, &format!("⏰ یادآور برای <b>{} دقیقه</b> دیگر ثبت شد.", mins as i64), Some(msg.message_id), None).await;
+            } else {
+                let _ = app.tg.send_html(chat_id, "نمونه: <code>/remind 30 چک کردن گزارش</code>", Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/feedback" if !args.is_empty() => {
+            app.store.add_feedback(uid, uname, &args);
+            let _ = app.tg.send_html_full(chat_id, "✅ نظر شما ثبت شد.", Some(msg.message_id), None, Some(EFFECT_HEART), true).await;
+            let _ = app.tg.send_html(app.cfg.owner_id, &format!("📩 <b>نظر جدید</b> از <code>{}</code>:\n{}", uid, html_escape(&args)), None, None).await;
+            return;
         }
         _ => {}
     }
 
-    Ok(())
-}
-
-// ============================================================================
-// HELPER PARSERS
-// ============================================================================
-
-fn parse_cmd(text: &str) -> (String, String) {
-    if !text.starts_with('/') {
-        return (String::new(), String::new());
+    // 6. Direct coin name / Persian market shortcuts
+    if let Some(sym) = market::parse_coin_alias(&body) {
+        market::send_coin_card(&app.tg, chat_id, sym, Some(msg.message_id)).await;
+        return;
     }
-    let mut parts = text.splitn(2, char::is_whitespace);
-    let first = parts.next().unwrap_or("");
-    let cmd = first
-        .split('@')
-        .next()
-        .unwrap_or(first)
-        .to_lowercase();
-    let arg = parts.next().unwrap_or("").trim().to_string();
-    (cmd, arg)
-}
+    if matches!(low.as_str(), "حباب طلا" | "اختلاف دلار") {
+        let snap = market::fetch_market_snapshot(&app.tg.http).await;
+        let _ = app.tg.send_html(chat_id, &market::format_spread_bubble_html(&snap), Some(msg.message_id), None).await;
+        return;
+    }
+    if low == "خلاصه امروز" {
+        let txt = innovations::build_daily_digest(&app.tg.http, &app.store, uid).await;
+        let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+        return;
+    }
 
-/// Detects natural Persian requests asking the bot to search the web and download a file.
-fn extract_natural_file_hunt_query(text: &str) -> Option<String> {
-    let prefixes = [
-        "پیدا کن ",
-        "دانلود فایل ",
-        "فایل ",
-        "بگرد دنبال ",
-        "شکار فایل ",
-        "دانلود کتاب ",
-        "دانلود برنامه ",
-        "دانلود آهنگ ",
-        "دانلود اهنگ ",
-    ];
-    for p in prefixes {
-        if let Some(rest) = text.strip_prefix(p) {
-            let q = rest
-                .trim_end_matches("رو بفرست")
-                .trim_end_matches("را بفرست")
-                .trim_end_matches("رو دانلود کن")
-                .trim();
-            if q.chars().count() >= 2 {
-                return Some(q.to_string());
+    // 7. Auto-detect YouTube / Instagram / TikTok link in PV
+    if is_private {
+        if let Some(url) = web_tools::detect_media_url(&body) {
+            app.tg.send_action(chat_id, "upload_video").await;
+            let res = web_tools::download_media_ytdlp(&app.tg, &app.cfg, chat_id, &url, false, is_bot_admin, Some(msg.message_id)).await;
+            match res {
+                Ok(()) => app.store.inc_download(uid),
+                Err(e) => { let _ = app.tg.send_html(chat_id, &html_escape(&e.to_string()), Some(msg.message_id), None).await; }
             }
+            return;
         }
     }
-    None
+
+    // 8. Group addressing rule: reply only on mention / reply / ربات / بات
+    let is_reply_to_bot = msg
+        .reply_to_message
+        .as_ref()
+        .and_then(|r| r.from.as_ref())
+        .is_some_and(|u| u.id == app.cfg.bot_id);
+    if !is_private && !text_addresses_bot(&body, &app.cfg.bot_username, app.cfg.is_bot2, is_reply_to_bot) {
+        return;
+    }
+    if body.is_empty() {
+        return;
+    }
+
+    // 9. Multi-tier AI chat reply
+    let is_grp_adm = if is_private { false } else { app.tg.is_admin(chat_id, uid).await };
+    app.tg.send_action(chat_id, "typing").await;
+    let scope = if is_private { "pv" } else { "group" };
+    let reply = ai::ai_chat_failover(
+        &app.tg.http,
+        &app.cfg,
+        &app.store,
+        uid,
+        scope,
+        chat_id,
+        &body,
+        !is_private,
+        is_bot_admin,
+        is_grp_adm,
+    )
+    .await;
+    let _ = app.tg.send_html(chat_id, &html_escape(&reply), Some(msg.message_id), None).await;
+    app.tg.set_reaction(chat_id, msg.message_id, "👌").await;
 }
