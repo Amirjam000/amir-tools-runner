@@ -154,6 +154,7 @@ pub struct ForgedToolRec {
     pub title_fa: String,
     pub description: String,
     pub params_hint: String,
+    pub triggers: String,
     pub code: String,
     pub created_by: i64,
     pub uses: i64,
@@ -432,6 +433,7 @@ impl Store {
                 title_fa TEXT DEFAULT '',
                 description TEXT DEFAULT '',
                 params_hint TEXT DEFAULT '',
+                triggers TEXT DEFAULT '',
                 code TEXT,
                 created_by INTEGER DEFAULT 0,
                 uses INTEGER DEFAULT 0,
@@ -439,6 +441,7 @@ impl Store {
                 updated_at REAL DEFAULT 0
             );",
         )?;
+        let _ = conn.execute("ALTER TABLE agent_forged_tools ADD COLUMN triggers TEXT DEFAULT ''", []);
         Ok(())
     }
 
@@ -1532,18 +1535,19 @@ impl Store {
         tok.and_then(|t| self.get_clarification(&t))
     }
 
-    // ---- v9.0.0 Self-Forging Dynamic Tools (agent_forged_tools) ----
+    // ---- v9.0.0 / v9.1.0 Self-Forging Dynamic Tools (agent_forged_tools) ----
     pub fn save_forged_tool(&self, rec: &ForgedToolRec) -> bool {
         let Ok(c) = self.conn.lock() else { return false };
         c.execute(
             "INSERT OR REPLACE INTO agent_forged_tools \
-             (name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+             (name, title_fa, description, params_hint, triggers, code, created_by, uses, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 rec.name,
                 rec.title_fa,
                 rec.description,
                 rec.params_hint,
+                rec.triggers,
                 rec.code,
                 rec.created_by,
                 rec.uses,
@@ -1559,7 +1563,7 @@ impl Store {
         let nm = nm.strip_prefix("forged_").unwrap_or(&nm);
         let c = self.conn.lock().ok()?;
         c.query_row(
-            "SELECT name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at \
+            "SELECT name, title_fa, description, params_hint, COALESCE(triggers, ''), code, created_by, uses, created_at, updated_at \
              FROM agent_forged_tools WHERE name=?1",
             params![nm],
             |r| {
@@ -1568,11 +1572,12 @@ impl Store {
                     title_fa: r.get(1)?,
                     description: r.get(2)?,
                     params_hint: r.get(3)?,
-                    code: r.get(4)?,
-                    created_by: r.get(5)?,
-                    uses: r.get(6)?,
-                    created_at: r.get(7)?,
-                    updated_at: r.get(8)?,
+                    triggers: r.get(4)?,
+                    code: r.get(5)?,
+                    created_by: r.get(6)?,
+                    uses: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
                 })
             },
         )
@@ -1584,7 +1589,7 @@ impl Store {
     pub fn list_forged_tools(&self) -> Vec<ForgedToolRec> {
         let Ok(c) = self.conn.lock() else { return Vec::new() };
         let Ok(mut stmt) = c.prepare(
-            "SELECT name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at \
+            "SELECT name, title_fa, description, params_hint, COALESCE(triggers, ''), code, created_by, uses, created_at, updated_at \
              FROM agent_forged_tools ORDER BY uses DESC, name ASC LIMIT 80",
         ) else {
             return Vec::new();
@@ -1595,11 +1600,12 @@ impl Store {
                 title_fa: r.get(1)?,
                 description: r.get(2)?,
                 params_hint: r.get(3)?,
-                code: r.get(4)?,
-                created_by: r.get(5)?,
-                uses: r.get(6)?,
-                created_at: r.get(7)?,
-                updated_at: r.get(8)?,
+                triggers: r.get(4)?,
+                code: r.get(5)?,
+                created_by: r.get(6)?,
+                uses: r.get(7)?,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
             })
         })
         .map(|it| it.flatten().collect())
@@ -1733,6 +1739,7 @@ mod tests {
             title_fa: "محاسبه BMI".to_string(),
             description: "شاخص توده بدنی را حساب می‌کند".to_string(),
             params_hint: "weight_kg: float, height_cm: float".to_string(),
+            triggers: "bmi, شاخص توده بدنی".to_string(),
             code: "def run(args, ctx):\n    return 'ok'".to_string(),
             created_by: 777,
             uses: 1,
@@ -1743,6 +1750,7 @@ mod tests {
         s.inc_forged_tool_use("forged_bmi_calc");
         let got = s.get_forged_tool("forged_bmi_calc").unwrap();
         assert_eq!(got.uses, 2);
+        assert!(got.triggers.contains("bmi"));
         assert_eq!(s.list_forged_tools().len(), 1);
         assert!(s.delete_forged_tool("bmi_calc"));
         assert!(s.get_forged_tool("bmi_calc").is_none());
