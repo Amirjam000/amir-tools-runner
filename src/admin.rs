@@ -42,13 +42,18 @@ pub const RELEASE_NOTES: &[(&str, &str, &str)] = &[
         "2026-12-21",
         "نسخه Rust v8.1.0: بازطراحی مینیمال، خلوت و هماهنگ بنرهای قیمت با نمادهای تمام دوره‌های تاریخ ایران (عیلامی، هخامنشی، اشکانی، ساسانی، سلجوقی و تیموری، صفوی، زندیه و قاجار و ایران معاصر)، پالت رنگی تیره و متعادل اختصاصی برای هر ارز، حذف شلوغی کادرها و قاب خطوط طلایی ظریف با پس‌زمینه مات هماهنگ.",
     ),
+    (
+        "2026-12-22-v9.0.0-clarify-and-self-forging-tools",
+        "2026-12-22",
+        "نسخه Rust v9.0.0 (هسته نسل ۴): شفاف‌سازی هوشمند تعاملی (Clarify) با دکمه‌های تمام‌عرض انتخاب و انصراف + ادامه خودکار با کلیک یا ریپلای، کارت وضعیت زنده با دکمه لغو فوری، و موتور خودکار ساخت و اجرای امن ابزارهای جدید توسط ایجنت (با سندباکس ایزوله، ساخت و ارسال فایل/نمودار، خواندن امن وب و مدیریت با /tools).",
+    ),
 ];
 
 pub fn build_admin_panel_kb() -> Keyboard {
     vec![
         vec![InlineBtn::cb("📊 آمار و وضعیت", "adm_stats"), InlineBtn::cb("🌐 کلاستر", "adm_cluster")],
         vec![InlineBtn::cb("🛡 لیست اسپم (موقت)", "adm_spamlist"), InlineBtn::cb("💾 بکاپ دیتابیس", "adm_backup_db")],
-        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v3", "adm_corehealth")],
+        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v4", "adm_corehealth")],
         vec![InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew"), InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
     ]
 }
@@ -106,7 +111,7 @@ pub async fn handle_admin_callback(
                 "⚪ غیرفعال".to_string()
             };
             let txt = format!(
-                "👑 <b>پنل مدیریت Amir Tools (Rust v8.1.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v3</b>\n🤖 نمونه: <b>{}</b>",
+                "👑 <b>پنل مدیریت Amir Tools (Rust v9.0.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v4</b>\n🤖 نمونه: <b>{}</b>",
                 u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
             );
             let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;

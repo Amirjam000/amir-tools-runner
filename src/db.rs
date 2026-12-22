@@ -133,6 +133,34 @@ pub struct TempGhostBan {
     pub hits: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingClarification {
+    pub token: String,
+    pub chat_id: i64,
+    pub user_id: i64,
+    pub orig_msg_id: i64,
+    pub clar_msg_id: i64,
+    pub original_prompt: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub scope: String,
+    pub is_group: bool,
+    pub created_at: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgedToolRec {
+    pub name: String,
+    pub title_fa: String,
+    pub description: String,
+    pub params_hint: String,
+    pub code: String,
+    pub created_by: i64,
+    pub uses: i64,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -385,6 +413,30 @@ impl Store {
                 prompt TEXT,
                 created_at REAL DEFAULT 0,
                 PRIMARY KEY (user_id, name)
+            );
+            CREATE TABLE IF NOT EXISTS pending_clarifications (
+                token TEXT PRIMARY KEY,
+                chat_id INTEGER,
+                user_id INTEGER,
+                orig_msg_id INTEGER DEFAULT 0,
+                clar_msg_id INTEGER DEFAULT 0,
+                original_prompt TEXT,
+                question TEXT,
+                options_json TEXT,
+                scope TEXT DEFAULT 'pv',
+                is_group INTEGER DEFAULT 0,
+                created_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS agent_forged_tools (
+                name TEXT PRIMARY KEY,
+                title_fa TEXT DEFAULT '',
+                description TEXT DEFAULT '',
+                params_hint TEXT DEFAULT '',
+                code TEXT,
+                created_by INTEGER DEFAULT 0,
+                uses INTEGER DEFAULT 0,
+                created_at REAL DEFAULT 0,
+                updated_at REAL DEFAULT 0
             );",
         )?;
         Ok(())
@@ -1390,6 +1442,190 @@ impl Store {
             .unwrap_or_default()
     }
 
+    // ---- v9.0.0 Interactive Clarifications (Clarify) ----
+    pub fn save_clarification(&self, rec: &PendingClarification) -> bool {
+        let Ok(c) = self.conn.lock() else { return false };
+        let opts_json = serde_json::to_string(&rec.options).unwrap_or_else(|_| "[]".to_string());
+        let cutoff = now_ts() as f64 - 900.0;
+        let _ = c.execute("DELETE FROM pending_clarifications WHERE created_at < ?1", params![cutoff]);
+        c.execute(
+            "INSERT OR REPLACE INTO pending_clarifications \
+             (token, chat_id, user_id, orig_msg_id, clar_msg_id, original_prompt, question, options_json, scope, is_group, created_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                rec.token,
+                rec.chat_id,
+                rec.user_id,
+                rec.orig_msg_id,
+                rec.clar_msg_id,
+                rec.original_prompt,
+                rec.question,
+                opts_json,
+                rec.scope,
+                if rec.is_group { 1i64 } else { 0i64 },
+                rec.created_at,
+            ],
+        )
+        .is_ok()
+    }
+
+    pub fn set_clarification_msg_id(&self, token: &str, clar_msg_id: i64) {
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute(
+                "UPDATE pending_clarifications SET clar_msg_id=?1 WHERE token=?2",
+                params![clar_msg_id, token],
+            );
+        }
+    }
+
+    pub fn get_clarification(&self, token: &str) -> Option<PendingClarification> {
+        let c = self.conn.lock().ok()?;
+        let cutoff = now_ts() as f64 - 900.0;
+        c.query_row(
+            "SELECT token, chat_id, user_id, orig_msg_id, clar_msg_id, original_prompt, question, options_json, scope, is_group, created_at \
+             FROM pending_clarifications WHERE token=?1 AND created_at >= ?2",
+            params![token, cutoff],
+            |r| {
+                let oj: String = r.get(7)?;
+                let options: Vec<String> = serde_json::from_str(&oj).unwrap_or_default();
+                Ok(PendingClarification {
+                    token: r.get(0)?,
+                    chat_id: r.get(1)?,
+                    user_id: r.get(2)?,
+                    orig_msg_id: r.get(3)?,
+                    clar_msg_id: r.get(4)?,
+                    original_prompt: r.get(5)?,
+                    question: r.get(6)?,
+                    options,
+                    scope: r.get(8)?,
+                    is_group: r.get::<_, i64>(9)? != 0,
+                    created_at: r.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn consume_clarification(&self, token: &str) -> Option<PendingClarification> {
+        let rec = self.get_clarification(token);
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute("DELETE FROM pending_clarifications WHERE token=?1", params![token]);
+        }
+        rec
+    }
+
+    pub fn find_clarification_by_msg(&self, chat_id: i64, clar_msg_id: i64, user_id: i64) -> Option<PendingClarification> {
+        let tok: Option<String> = {
+            let c = self.conn.lock().ok()?;
+            let cutoff = now_ts() as f64 - 900.0;
+            c.query_row(
+                "SELECT token FROM pending_clarifications WHERE chat_id=?1 AND clar_msg_id=?2 AND user_id=?3 AND created_at >= ?4 LIMIT 1",
+                params![chat_id, clar_msg_id, user_id, cutoff],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        };
+        tok.and_then(|t| self.get_clarification(&t))
+    }
+
+    // ---- v9.0.0 Self-Forging Dynamic Tools (agent_forged_tools) ----
+    pub fn save_forged_tool(&self, rec: &ForgedToolRec) -> bool {
+        let Ok(c) = self.conn.lock() else { return false };
+        c.execute(
+            "INSERT OR REPLACE INTO agent_forged_tools \
+             (name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                rec.name,
+                rec.title_fa,
+                rec.description,
+                rec.params_hint,
+                rec.code,
+                rec.created_by,
+                rec.uses,
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )
+        .is_ok()
+    }
+
+    pub fn get_forged_tool(&self, name: &str) -> Option<ForgedToolRec> {
+        let nm = name.trim().to_lowercase();
+        let nm = nm.strip_prefix("forged_").unwrap_or(&nm);
+        let c = self.conn.lock().ok()?;
+        c.query_row(
+            "SELECT name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at \
+             FROM agent_forged_tools WHERE name=?1",
+            params![nm],
+            |r| {
+                Ok(ForgedToolRec {
+                    name: r.get(0)?,
+                    title_fa: r.get(1)?,
+                    description: r.get(2)?,
+                    params_hint: r.get(3)?,
+                    code: r.get(4)?,
+                    created_by: r.get(5)?,
+                    uses: r.get(6)?,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn list_forged_tools(&self) -> Vec<ForgedToolRec> {
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let Ok(mut stmt) = c.prepare(
+            "SELECT name, title_fa, description, params_hint, code, created_by, uses, created_at, updated_at \
+             FROM agent_forged_tools ORDER BY uses DESC, name ASC LIMIT 80",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| {
+            Ok(ForgedToolRec {
+                name: r.get(0)?,
+                title_fa: r.get(1)?,
+                description: r.get(2)?,
+                params_hint: r.get(3)?,
+                code: r.get(4)?,
+                created_by: r.get(5)?,
+                uses: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    pub fn inc_forged_tool_use(&self, name: &str) {
+        let nm = name.trim().to_lowercase();
+        let nm = nm.strip_prefix("forged_").unwrap_or(&nm);
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute(
+                "UPDATE agent_forged_tools SET uses = uses + 1, updated_at=?1 WHERE name=?2",
+                params![now_ts() as f64, nm],
+            );
+        }
+    }
+
+    pub fn delete_forged_tool(&self, name: &str) -> bool {
+        let nm = name.trim().to_lowercase();
+        let nm = nm.strip_prefix("forged_").unwrap_or(&nm);
+        let Ok(c) = self.conn.lock() else { return false };
+        c.execute("DELETE FROM agent_forged_tools WHERE name=?1", params![nm])
+            .unwrap_or(0)
+            > 0
+    }
+
     pub fn checkpoint_wal(&self) {
         if let Ok(c) = self.conn.lock() {
             let _ = c.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
@@ -1465,5 +1701,50 @@ mod tests {
         assert_eq!(s.list_user_routines(501), vec!["ورزش".to_string()]);
         assert!(s.delete_user_routine(501, "ورزش"));
         assert!(s.get_user_routine(501, "ورزش").is_none());
+    }
+
+    #[test]
+    fn test_clarifications_and_forged_tools_crud() {
+        let s = Store::open_memory().unwrap();
+        let clar = PendingClarification {
+            token: "abc1234567".to_string(),
+            chat_id: -10099,
+            user_id: 777,
+            orig_msg_id: 10,
+            clar_msg_id: 0,
+            original_prompt: "عکس یه بازیگر دانلود کن".to_string(),
+            question: "کدام بازیگر؟".to_string(),
+            options: vec!["Scarlett Johansson".to_string(), "Zendaya".to_string()],
+            scope: "group".to_string(),
+            is_group: true,
+            created_at: now_ts() as f64,
+        };
+        assert!(s.save_clarification(&clar));
+        s.set_clarification_msg_id("abc1234567", 55);
+        let found = s.find_clarification_by_msg(-10099, 55, 777).unwrap();
+        assert_eq!(found.options.len(), 2);
+        assert!(s.find_clarification_by_msg(-10099, 55, 888).is_none());
+        let consumed = s.consume_clarification("abc1234567").unwrap();
+        assert_eq!(consumed.question, "کدام بازیگر؟");
+        assert!(s.get_clarification("abc1234567").is_none());
+
+        let tool = ForgedToolRec {
+            name: "bmi_calc".to_string(),
+            title_fa: "محاسبه BMI".to_string(),
+            description: "شاخص توده بدنی را حساب می‌کند".to_string(),
+            params_hint: "weight_kg: float, height_cm: float".to_string(),
+            code: "def run(args, ctx):\n    return 'ok'".to_string(),
+            created_by: 777,
+            uses: 1,
+            created_at: now_ts() as f64,
+            updated_at: now_ts() as f64,
+        };
+        assert!(s.save_forged_tool(&tool));
+        s.inc_forged_tool_use("forged_bmi_calc");
+        let got = s.get_forged_tool("forged_bmi_calc").unwrap();
+        assert_eq!(got.uses, 2);
+        assert_eq!(s.list_forged_tools().len(), 1);
+        assert!(s.delete_forged_tool("bmi_calc"));
+        assert!(s.get_forged_tool("bmi_calc").is_none());
     }
 }

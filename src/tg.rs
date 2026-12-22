@@ -138,6 +138,8 @@ pub struct InlineBtn {
     pub callback_data: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 impl InlineBtn {
@@ -151,7 +153,17 @@ impl InlineBtn {
             text: text.into(),
             callback_data: Some(cd),
             url: None,
+            style: None,
         }
+    }
+
+    pub fn cb_styled(text: impl Into<String>, data: impl Into<String>, style: impl Into<String>) -> Self {
+        let mut b = Self::cb(text, data);
+        let st = style.into();
+        if !st.is_empty() {
+            b.style = Some(st);
+        }
+        b
     }
 
     pub fn url(text: impl Into<String>, url: impl Into<String>) -> Self {
@@ -159,11 +171,27 @@ impl InlineBtn {
             text: text.into(),
             callback_data: None,
             url: Some(url.into()),
+            style: None,
         }
     }
 }
 
 pub type Keyboard = Vec<Vec<InlineBtn>>;
+
+fn strip_kb_styles(kb: &Keyboard) -> Keyboard {
+    kb.iter()
+        .map(|row| {
+            row.iter()
+                .map(|b| InlineBtn {
+                    text: b.text.clone(),
+                    callback_data: b.callback_data.clone(),
+                    url: b.url.clone(),
+                    style: None,
+                })
+                .collect()
+        })
+        .collect()
+}
 
 #[derive(Clone)]
 pub struct TgClient {
@@ -328,7 +356,7 @@ impl TgClient {
                     }
                     if is_last {
                         if let Some(ref k) = kb {
-                            fallback["reply_markup"] = json!({ "inline_keyboard": k });
+                            fallback["reply_markup"] = json!({ "inline_keyboard": strip_kb_styles(k) });
                         }
                     }
                     self.call("sendMessage", &fallback).await
@@ -364,7 +392,7 @@ impl TgClient {
                     "link_preview_options": { "is_disabled": true }
                 });
                 if let Some(ref k) = kb {
-                    fb["reply_markup"] = json!({ "inline_keyboard": k });
+                    fb["reply_markup"] = json!({ "inline_keyboard": strip_kb_styles(k) });
                 }
                 match self.call("editMessageText", &fb).await {
                     Ok(_) => Ok(()),
@@ -498,6 +526,40 @@ impl TgClient {
             Ok(serde_json::from_value(val["result"].clone())?)
         } else {
             anyhow::bail!("{}", scrub_secrets_text(val.get("description").and_then(|v| v.as_str()).unwrap_or("sendPhoto failed")))
+        }
+    }
+
+    pub async fn send_document_bytes(
+        &self,
+        chat_id: i64,
+        bytes: Vec<u8>,
+        filename: &str,
+        caption_html: &str,
+        reply_to: Option<i64>,
+        kb: Option<Keyboard>,
+    ) -> Result<Message> {
+        let part = Part::bytes(bytes).file_name(filename.to_string());
+        let mut form = Form::new()
+            .text("chat_id", chat_id.to_string())
+            .text("caption", truncate_str(&scrub_secrets_text(caption_html), 1000))
+            .text("parse_mode", "HTML")
+            .part("document", part);
+        if let Some(mid) = reply_to {
+            form = form.text(
+                "reply_parameters",
+                json!({"message_id": mid, "allow_sending_without_reply": true}).to_string(),
+            );
+        }
+        if let Some(k) = kb {
+            form = form.text("reply_markup", json!({"inline_keyboard": k}).to_string());
+        }
+        let url = format!("{}/sendDocument", self.base);
+        let resp = self.http.post(&url).multipart(form).send().await?;
+        let val: Value = resp.json().await?;
+        if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            Ok(serde_json::from_value(val["result"].clone())?)
+        } else {
+            anyhow::bail!("{}", scrub_secrets_text(val.get("description").and_then(|v| v.as_str()).unwrap_or("sendDocument failed")))
         }
     }
 
