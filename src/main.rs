@@ -1,10 +1,14 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v9.2.0 EDITION (AGENT CORE v4.2)
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v9.3.0 EDITION (AGENT CORE v4.3)
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
-//! - Agent Core v4.2: Sub-second decision router (Google Gemini Decisions API cascade),
+//! - Bot 2 Telegram Bot Premium & Iranian Premium Emojis (`src/premium.rs`: 6 curated Iranian packs +
+//!   auto HTML/caption/button `icon_custom_emoji_id` decoration, `sendMessageDraft` + Stop,
+//!   `setMessageReaction` custom emoji, `sendChecklist`, `sendRichMessage`, `copy_text`, `answerGuestQuery`, `/b2premium`, `/pemoji`)
+//! - Agent Core v4.3: Hardened 4-Tier failover (Primary cooldown, Gemini multi-model fallback, fast-first CF/Keyless),
+//!   Sub-second decision router (Google Gemini Decisions API cascade + deterministic fallback + `/coredecide`),
 //!   multi-message sequential delivery (`{"messages": [...]}` / `<<<MSG>>>` / `send_chat_message`),
-//!   full access to ALL 32 built-in bot tools + all persisted `forged_<name>` tools,
+//!   full access to ALL 33 built-in bot tools + all persisted `forged_<name>` tools,
 //!   guaranteed autonomous self-forging (`/addtool` + Layer-0 `audit_capability_safety`
 //!   + Anti-Refusal Critic Gate + 4-layer AST env-wiped sandbox + `/tools`),
 //!   Telegram HTML sanitizer (`format_llm_to_telegram_html` fixing `<h>`/`<h1>`/`<p>`/`<br>`),
@@ -37,6 +41,7 @@ mod group;
 mod innovations;
 mod market;
 mod mtproto;
+mod premium;
 mod security;
 mod spam;
 mod tg;
@@ -52,8 +57,8 @@ use spam::{SpamConfig, SpamGuard};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tg::{
-    html_escape, text_addresses_bot, truncate_str, CallbackQuery, InlineBtn, InlineQuery,
-    Keyboard, Message, TgClient, EFFECT_FIRE, EFFECT_HEART, EFFECT_PARTY,
+    html_escape, text_addresses_bot, truncate_str, CallbackQuery, GuestMessage, InlineBtn,
+    InlineQuery, Keyboard, Message, TgClient, EFFECT_FIRE, EFFECT_HEART, EFFECT_PARTY,
 };
 use tokio::sync::Semaphore;
 
@@ -99,7 +104,8 @@ async fn main() -> Result<()> {
         cfg.tg_api_id,
         &cfg.tg_api_hash,
         cfg.mtproto_enabled,
-    )?;
+    )?
+    .with_bot2(cfg.is_bot2);
     let cloud = CloudDb::new(cfg.clone());
     let spam = SpamGuard::new();
     let spam_defaults = SpamConfig {
@@ -121,8 +127,8 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v9.2.0 (Core v4.2) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
-        if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
+        "🦀 Amir Tools Rust v9.3.0 (Core v4.3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
+        if cfg.is_bot2 { "Bot 2 Premium" } else { "Bot 1" },
         cfg.db_path.display(),
         if cfg.mtproto_enabled { "ON" } else { "OFF" },
         cfg.max_upload_mb
@@ -137,6 +143,21 @@ async fn main() -> Result<()> {
     let _ = app.cloud.pull_all_from_neon(&app.store).await;
     let _ = app.cloud.heartbeat_and_election().await;
     app.tg.remove_webhook().await;
+
+    // Bot 2 Telegram Bot Premium & Iranian Premium Emojis initialization
+    if cfg.is_bot2 {
+        premium::init_bot2_mode(true, &app.store);
+        let a_pe = app.clone();
+        tokio::spawn(async move {
+            let loaded = premium::pe_load_all(&a_pe.tg, &a_pe.store).await;
+            let supports_guest = a_pe.store.get_cfg("bot2_ai_guest", "on") != "off";
+            let rep = a_pe.tg.apply_bot2_settings(supports_guest).await;
+            println!(
+                "✨ Bot 2 Premium ready: {} premium/Iranian emojis loaded | settings: {}",
+                loaded, rep
+            );
+        });
+    }
 
     // Daemon 1: Cluster heartbeat & leader lease election
     {
@@ -224,7 +245,14 @@ async fn main() -> Result<()> {
                     let a = app.clone();
                     tokio::spawn(async move {
                         let _p = permit;
-                        if let Some(msg) = upd.message {
+                        if let Some(smg) = upd.stopped_message_generation {
+                            if let Some((_cid, rid)) = premium::b2_take_draft(smg.draft_id) {
+                                premium::b2_record_stop();
+                                ai::cancel_active_run_by_id(&rid);
+                            }
+                        } else if let Some(gm) = upd.guest_message {
+                            handle_guest_message(&a, gm).await;
+                        } else if let Some(msg) = upd.message {
                             handle_message(&a, msg).await;
                         } else if let Some(cb) = upd.callback_query {
                             handle_callback(&a, cb).await;
@@ -245,6 +273,55 @@ async fn main() -> Result<()> {
             }
         }
     }
+}
+
+async fn handle_guest_message(app: &App, gm: GuestMessage) {
+    if !app.cfg.is_bot2 || app.store.get_cfg("bot2_ai_guest", "on") == "off" {
+        return;
+    }
+    let Some(qid) = gm.guest_query_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    let uid = gm.from.as_ref().map(|u| u.id).unwrap_or(0);
+    if uid > 0
+        && (app.store.is_banned(uid, app.cfg.owner_id)
+            || app.store.is_ghost_banned(uid, app.cfg.owner_id))
+    {
+        return;
+    }
+    let raw_txt = gm
+        .text
+        .as_deref()
+        .or(gm.caption.as_deref())
+        .unwrap_or("")
+        .trim();
+    let reply_ctx = gm
+        .reply_to_message
+        .as_ref()
+        .map(|r| r.body().trim())
+        .filter(|s| !s.is_empty());
+    let prompt = match (reply_ctx, raw_txt.is_empty()) {
+        (Some(rc), false) => format!("{}\n\n[پیام ریپلای‌شده]: {}", raw_txt, truncate_str(rc, 600)),
+        (Some(rc), true) => format!("این پیام را توضیح یا پاسخ بده:\n{}", truncate_str(rc, 800)),
+        (None, false) => raw_txt.to_string(),
+        (None, true) => "سلام! چطور می‌تونم کمکت کنم؟".to_string(),
+    };
+    let is_bot_admin = uid > 0 && app.store.is_admin_user(uid, app.cfg.owner_id);
+    let ans = ai::core_run_agent_v3(
+        &app.tg.http,
+        &app.cfg,
+        &app.store,
+        uid,
+        "guest",
+        uid,
+        &prompt,
+        true,
+        is_bot_admin,
+        false,
+    )
+    .await;
+    let ok = app.tg.answer_guest_query(qid, &ans).await.is_ok();
+    premium::b2_record_guest(ok);
 }
 
 async fn handle_inline_query(app: &App, iq: InlineQuery) {
@@ -323,6 +400,9 @@ async fn send_ai_html_parts(
     }
     let formatted = ai::format_llm_to_telegram_html(raw_reply);
     let parts = ai::split_ai_reply_parts(&formatted);
+    let copy_on = app.cfg.is_bot2 && app.store.get_cfg("bot2_ai_copy", "on") != "off";
+    let rich_on = app.cfg.is_bot2 && app.store.get_cfg("bot2_rich", "on") != "off";
+    let total_parts = parts.len();
     for (idx, part) in parts.into_iter().enumerate() {
         if part.trim().is_empty() {
             continue;
@@ -332,13 +412,20 @@ async fn send_ai_html_parts(
             tokio::time::sleep(Duration::from_millis(450)).await;
         }
         let rep = if idx == 0 { reply_to } else { None };
+        let kb = if idx + 1 == total_parts {
+            premium::b2ai_attach_copy_btn(&formatted, None, app.cfg.is_bot2, copy_on)
+        } else {
+            None
+        };
         if idx == 0 && effect.is_some() {
             let _ = app
                 .tg
-                .send_html_full(chat_id, &part, rep, None, effect, true)
+                .send_html_full(chat_id, &part, rep, kb, effect, true)
                 .await;
+        } else if rich_on && total_parts == 1 && part.chars().count() >= 550 && part.contains('\n') {
+            let _ = app.tg.send_rich_message(chat_id, &part, rep, kb).await;
         } else {
-            let _ = app.tg.send_html(chat_id, &part, rep, None).await;
+            let _ = app.tg.send_html(chat_id, &part, rep, kb).await;
         }
     }
 }
@@ -788,6 +875,9 @@ async fn handle_message(app: &App, msg: Message) {
     }
 
     app.store.touch_user(uid, uname);
+    if app.cfg.is_bot2 && is_private {
+        premium::b2_note_private_thread(chat_id, msg.message_thread_id, msg.is_topic_message.unwrap_or(false));
+    }
     if !is_private {
         app.store.track_group_message(chat_id, uid, msg.message_id);
         if group::enforce_group_locks(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
@@ -1354,10 +1444,143 @@ async fn handle_message(app: &App, msg: Message) {
         "/corehealth" if is_bot_admin => {
             if args.eq_ignore_ascii_case("reset") {
                 ai::core_health_reset();
-                let _ = app.tg.send_html(chat_id, "✅ کش خواندنی و مدار محافظ تمام ابزارهای هسته v4.2 ریست شد.", Some(msg.message_id), None).await;
+                let _ = app.tg.send_html(chat_id, "✅ کش خواندنی، مدار محافظ و Cooldown مدل‌ها و موتور تصمیم‌گیری ریست شد.", Some(msg.message_id), None).await;
             } else {
                 let _ = app.tg.send_html(chat_id, &ai::core_health_report_text(&app.store), Some(msg.message_id), None).await;
             }
+            return;
+        }
+        "/coredecide" if is_bot_admin => {
+            let sample_q = if args.trim().is_empty() { "قیمت دلار چنده؟" } else { args.trim() };
+            let forged_list = app.store.list_forged_tools();
+            if let Some(d) = ai::core_google_decide(&app.tg.http, &app.cfg, &app.store, sample_q, true, &forged_list).await {
+                let top_r: String = d
+                    .ranked_tools
+                    .iter()
+                    .take(4)
+                    .map(|(nm, p)| format!("{} ({:.0}%)", nm, p * 100.0))
+                    .collect::<Vec<_>>()
+                    .join("، ");
+                let (lcode, lerr) = ai::last_decision_error_info();
+                let err_line = if lerr.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n• آخرین خطا ({}): <code>{}</code>", lcode, html_escape(&lerr))
+                };
+                let txt = format!(
+                    "🧭 <b>تست زنده موتور تصمیم‌گیری (<code>{}</code>)</b>\n\
+                     • منبع: <code>{}</code> | زمان: <b>{}ms</b>\n\
+                     • ابزار منتخب: <code>{}</code> ({:.0}%)\n\
+                     • کاندیداها: <code>{}</code>\n\
+                     • نیاز به ابزار: <b>{:.0}%</b> | چندپیامی: <b>{:.0}%</b> | ابزارسازی: <b>{:.0}%</b> | ایمنی: <b>{:.0}%</b>{}",
+                    html_escape(&d.model),
+                    html_escape(&d.source),
+                    d.latency_ms,
+                    html_escape(&d.primary_tool),
+                    d.primary_confidence * 100.0,
+                    html_escape(if top_r.is_empty() { "-" } else { &top_r }),
+                    d.needs_tool * 100.0,
+                    d.needs_multi_message * 100.0,
+                    d.needs_forge * 100.0,
+                    d.capability_safe * 100.0,
+                    err_line
+                );
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            } else {
+                let _ = app.tg.send_html(chat_id, "❌ موتور تصمیم‌گیری غیرفعال است.", Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/b2premium" if is_bot_admin => {
+            let txt = premium::build_b2premium_dashboard(app.cfg.is_bot2, &app.store);
+            let eff = if app.cfg.is_bot2 && is_private { Some(EFFECT_PARTY) } else { None };
+            let _ = app.tg.send_html_full(chat_id, &txt, Some(msg.message_id), None, eff, true).await;
+            return;
+        }
+        "/pemoji" if is_bot_admin => {
+            if !app.cfg.is_bot2 {
+                let _ = app.tg.send_html(chat_id, "👑 ایموجی‌های پریمیوم و پک‌های ایرانی ویژه ربات دوم (@Amirtools_app) است.", Some(msg.message_id), None).await;
+                return;
+            }
+            let sub = parts.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            let arg2 = parts.get(2).map(|s| s.trim()).unwrap_or("");
+            let reply_txt = match sub.as_str() {
+                "on" => {
+                    app.store.set_cfg("bot2_premium_off", "0");
+                    premium::pe_set_off(false);
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!("✅ ایموجی‌های پریمیوم و ایرانی فعال شد ({} ایموجی بارگذاری شد).", n)
+                }
+                "off" => {
+                    app.store.set_cfg("bot2_premium_off", "1");
+                    premium::pe_set_off(true);
+                    "⏸ تزیین خودکار ایموجی‌های پریمیوم خاموش شد.".to_string()
+                }
+                "reload" => {
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!("🔄 پک‌های ایموجی پریمیوم و ایرانی بازخوانی شد: <b>{}</b> ایموجی فعال.", n)
+                }
+                "iran" => {
+                    let turn_on = !matches!(arg2.to_ascii_lowercase().as_str(), "off" | "0" | "no" | "خاموش");
+                    app.store.set_cfg("bot2_pemoji_iran", if turn_on { "1" } else { "0" });
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!(
+                        "🇮🇷 پک‌های ایموجی پریمیوم ایرانی <b>{}</b> شد (کل ایموجی‌های فعال: <b>{}</b>).",
+                        if turn_on { "روشن ✅" } else { "خاموش ⏸" },
+                        n
+                    )
+                }
+                "packs" => premium::format_packs_catalog(&app.store),
+                "style" if !arg2.is_empty() => {
+                    app.store.set_cfg("bot2_pemoji_primary", arg2);
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!("⭐ سبک اصلی ایموجی به <code>{}</code> تغییر کرد ({} ایموجی فعال).", html_escape(arg2), n)
+                }
+                "pack" if !arg2.is_empty() => {
+                    let cur = app.store.get_cfg("bot2_pemoji_packs", "");
+                    let mut list: Vec<String> = cur.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    if !list.iter().any(|x| x == arg2) {
+                        list.push(arg2.to_string());
+                        app.store.set_cfg("bot2_pemoji_packs", &list.join(","));
+                    }
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!("📦 پک <code>{}</code> اضافه و بارگذاری شد (کل: <b>{}</b> ایموجی).", html_escape(arg2), n)
+                }
+                "find" if !arg2.is_empty() => {
+                    let vars = premium::pe_find_variants(arg2);
+                    if vars.is_empty() {
+                        format!("🔎 نسخه‌ای برای {} در پک‌های بارگذاری‌شده پیدا نشد.", html_escape(arg2))
+                    } else {
+                        let lines: Vec<String> = vars
+                            .iter()
+                            .take(10)
+                            .map(|(pk, cid)| format!("• <tg-emoji emoji-id=\"{}\">{}</tg-emoji> — <code>{}</code> (<code>{}</code>)", cid, html_escape(arg2), html_escape(pk), cid))
+                            .collect();
+                        format!("🎨 <b>نسخه‌های پریمیوم برای {}</b>:\n\n{}", html_escape(arg2), lines.join("\n"))
+                    }
+                }
+                "clear" => {
+                    app.store.set_cfg("bot2_pemoji_map", "{}");
+                    let n = premium::pe_load_all(&app.tg, &app.store).await;
+                    format!("🧹 جایگزینی‌های دستی ایموجی پاک شد ({} ایموجی از پک‌ها فعال).", n)
+                }
+                "set" if !arg2.is_empty() => {
+                    let arg3 = parts.get(3).map(|s| s.trim()).unwrap_or("");
+                    if !arg3.is_empty() && premium::pe_apply_single_override(&app.store, arg2, arg3) {
+                        format!(
+                            "✅ ایموجی {} به <tg-emoji emoji-id=\"{}\">{}</tg-emoji> (<code>{}</code>) متصل شد.",
+                            html_escape(arg2),
+                            html_escape(arg3),
+                            html_escape(arg2),
+                            html_escape(arg3)
+                        )
+                    } else {
+                        "⚠️ نمونه: <code>/pemoji set 🔥 5310000000001</code>".to_string()
+                    }
+                }
+                _ => premium::build_b2premium_dashboard(app.cfg.is_bot2, &app.store),
+            };
+            let _ = app.tg.send_html(chat_id, &reply_txt, Some(msg.message_id), None).await;
             return;
         }
         "/date" => {
@@ -1425,7 +1648,7 @@ async fn handle_message(app: &App, msg: Message) {
         return;
     }
 
-    // 9. Multi-tier Agent Core v4.2 live reply (Google Decisions API, multi-message delivery, full 32+ tools, guaranteed self-forging)
+    // 9. Multi-tier Agent Core v4.3 live reply (Hardened 4-tier failover, Google Decisions API, Bot 2 Premium & Iranian emojis, 33+ tools, self-forging)
     let is_grp_adm = if is_private { false } else { app.tg.is_admin(chat_id, uid).await };
     let scope = if is_private { "pv" } else { "group" };
     match ai::core_run_agent_live(
@@ -1446,7 +1669,7 @@ async fn handle_message(app: &App, msg: Message) {
     {
         ai::AgentTurnOutcome::Reply(reply) => {
             send_ai_html_parts(app, chat_id, &reply, Some(msg.message_id), None).await;
-            app.tg.set_reaction(chat_id, msg.message_id, "👌").await;
+            app.tg.set_reaction_premium(chat_id, msg.message_id, "👌").await;
         }
         ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
     }

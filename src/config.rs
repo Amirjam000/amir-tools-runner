@@ -21,8 +21,10 @@ pub const DEFAULT_D1_DB_ID: &str = "949a82af-9ab9-4e55-adde-e85679c87318";
 pub const DEFAULT_AI_BASE_URL: &str = "https://ninerouter-latest-brbz.onrender.com/v1";
 pub const DEFAULT_AI_MODEL: &str = "123456";
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+pub const DEFAULT_GEMINI_FALLBACK_MODELS: &str = "gemini-3.5-flash-lite,gemini-3-flash-preview,gemini-flash-lite-latest,gemini-3.1-flash-lite-preview";
 pub const DEFAULT_GEMINI_DECISION_MODELS: &str = "gemini-decision-2,gemini-decision-1";
+pub const DEFAULT_DECISION_URL: &str = "https://generativelanguage.googleapis.com/v1beta/decisions";
 
 fn join_parts(parts: &[&str]) -> String {
     parts.concat()
@@ -91,6 +93,7 @@ pub struct Config {
     pub bk_ai_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
+    pub gemini_fallback_models: String,
     pub gemini_decision_models: String,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
@@ -268,6 +271,7 @@ impl Config {
             bk_ai_model: get("BK_AI_MODEL", DEFAULT_GEMINI_MODEL),
             gemini_api_key: get_opt("GEMINI_API_KEY"),
             gemini_model: get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+            gemini_fallback_models: get("GEMINI_FALLBACK_MODELS", DEFAULT_GEMINI_FALLBACK_MODELS),
             gemini_decision_models: get("GEMINI_DECISION_MODELS", DEFAULT_GEMINI_DECISION_MODELS),
             data_dir,
             db_path,

@@ -57,14 +57,20 @@ pub const RELEASE_NOTES: &[(&str, &str, &str)] = &[
         "2026-12-23",
         "نسخه Rust v9.2.0 (هسته نسل ۴.۲): رفع کامل باگ ارسال چند پیام مجزا (پشتیبانی بومی از آرایه چندپیامی، ادغام تمام پاسخ‌ها و ابزار send_chat_message)، موتور تصمیم‌گیری هوشمند نسل جدید برای انتخاب دقیق از میان تمام ابزارهای ربات، دسترسی ۱۰۰٪ ایجنت به ۳۲+ ابزار داخلی و تمام ابزارهای خودساخته، و دروازه ابزارسازی خودکار هنگام نبود قابلیت.",
     ),
+    (
+        "2026-12-23-v9.3.0-stability-decisions-bot2-premium",
+        "2026-12-23",
+        "نسخه Rust v9.3.0 (هسته نسل ۴.۳): رفع قطعی مشکل پاسخ‌ندادن و تاخیر (سوئیچ خودکار چندمدلی با مدار محافظ و Cooldown)، تثبیت موتور تصمیم‌گیری هوشمند همراه با فال‌بک آنی و دستور تست /coredecide، و پیاده‌سازی کامل تمام قابلیت‌های پریمیوم بات دوم و ۶ پک ایموجی پریمیوم ایرانی (تزیین خودکار متن و دکمه‌ها، استریم زنده با دکمه توقف، واکنش ایموجی پریمیوم، چک‌لیست تعاملی، پیام غنی، دکمه کپی یک‌ضربه، حالت مهمان و داشبورد /b2premium).",
+    ),
 ];
 
 pub fn build_admin_panel_kb() -> Keyboard {
     vec![
         vec![InlineBtn::cb("📊 آمار و وضعیت", "adm_stats"), InlineBtn::cb("🌐 کلاستر", "adm_cluster")],
         vec![InlineBtn::cb("🛡 لیست اسپم (موقت)", "adm_spamlist"), InlineBtn::cb("💾 بکاپ دیتابیس", "adm_backup_db")],
-        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v4.2", "adm_corehealth")],
-        vec![InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew"), InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
+        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v4.3", "adm_corehealth")],
+        vec![InlineBtn::cb("👑 پریمیوم بات ۲", "adm_b2premium"), InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew")],
+        vec![InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
     ]
 }
 
@@ -121,9 +127,14 @@ pub async fn handle_admin_callback(
                 "⚪ غیرفعال".to_string()
             };
             let txt = format!(
-                "👑 <b>پنل مدیریت Amir Tools (Rust v9.2.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v4.2</b>\n🤖 نمونه: <b>{}</b>",
-                u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
+                "👑 <b>پنل مدیریت Amir Tools (Rust v9.3.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v4.3</b>\n🤖 نمونه: <b>{}</b>",
+                u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2 (Premium)" } else { "Bot 1" }
             );
+            let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;
+        }
+        "adm_b2premium" => {
+            tg.answer_cb(cb_id, None, false).await;
+            let txt = crate::premium::build_b2premium_dashboard(cfg.is_bot2, store);
             let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;
         }
         "adm_cluster" => {
