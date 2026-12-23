@@ -1,8 +1,8 @@
 [package]
 name = "amir_tools_bot"
-version = "9.1.0"
+version = "9.2.0"
 edition = "2021"
-description = "Amir Tools Telegram bot - native Rust v9.1.0 edition (Agent Core v4.1: clean Telegram HTML formatter stripping <h>/unsupported tags, interactive clarify cards, live cancelable status card, and 5-layer audited safe user-driven self-forging Python tools + /addtool; Multi-Era Persian Heritage 3D banners, SQLite + Neon/D1, MTProto 2GB, anti-spam ghost-ban)"
+description = "Amir Tools Telegram bot - native Rust v9.2.0 edition (Agent Core v4.2: Google Gemini Decisions API gemini-decision-2/1 routing, multi-message delivery fixing sequential replies, full access to all 32+ built-in & self-forged tools, anti-refusal self-forging critic gate, Telegram HTML sanitizer, interactive clarify cards, Multi-Era 3D banners, SQLite + Neon/D1, MTProto 2GB, anti-spam ghost-ban)"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

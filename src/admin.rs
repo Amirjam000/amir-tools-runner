@@ -52,13 +52,18 @@ pub const RELEASE_NOTES: &[(&str, &str, &str)] = &[
         "2026-12-22",
         "نسخه Rust v9.1.0 (هسته نسل ۴.۱): رفع کامل باگ نمایش تگ‌های خام و غیرمجاز مانند <h>، <h1>..<h6>، <p> و <br> در پاسخ‌ها (تبدیل تمیز به قالب استاندارد تلگرام با حفظ کامل بلوک‌های کد) + قابلیت افزودن ابزارهای جدید به ایجنت با دستور مستقیم کاربر یا /addtool همراه با ممیزی امنیتی ۵لایه و کلیدواژه‌های یادآوری خودکار.",
     ),
+    (
+        "2026-12-23-v9.2.0-decisions-fulltools-multimsg",
+        "2026-12-23",
+        "نسخه Rust v9.2.0 (هسته نسل ۴.۲): رفع کامل باگ ارسال چند پیام مجزا (پشتیبانی بومی از آرایه چندپیامی، ادغام تمام پاسخ‌ها و ابزار send_chat_message)، موتور تصمیم‌گیری هوشمند نسل جدید برای انتخاب دقیق از میان تمام ابزارهای ربات، دسترسی ۱۰۰٪ ایجنت به ۳۲+ ابزار داخلی و تمام ابزارهای خودساخته، و دروازه ابزارسازی خودکار هنگام نبود قابلیت.",
+    ),
 ];
 
 pub fn build_admin_panel_kb() -> Keyboard {
     vec![
         vec![InlineBtn::cb("📊 آمار و وضعیت", "adm_stats"), InlineBtn::cb("🌐 کلاستر", "adm_cluster")],
         vec![InlineBtn::cb("🛡 لیست اسپم (موقت)", "adm_spamlist"), InlineBtn::cb("💾 بکاپ دیتابیس", "adm_backup_db")],
-        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v4", "adm_corehealth")],
+        vec![InlineBtn::cb("📈 آمار هسته", "adm_corestat"), InlineBtn::cb("🩺 سلامت هسته v4.2", "adm_corehealth")],
         vec![InlineBtn::cb("🆕 آخرین آپدیت", "adm_whatsnew"), InlineBtn::cb("🏠 منوی اصلی", "ui_main")],
     ]
 }
@@ -116,7 +121,7 @@ pub async fn handle_admin_callback(
                 "⚪ غیرفعال".to_string()
             };
             let txt = format!(
-                "👑 <b>پنل مدیریت Amir Tools (Rust v9.0.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v4</b>\n🤖 نمونه: <b>{}</b>",
+                "👑 <b>پنل مدیریت Amir Tools (Rust v9.2.0)</b>\n\n👥 کاربران: <b>{}</b>\n🛡 گروه‌های فعال: <b>{}</b>\n🚫 مسدود: <b>{}</b>\n📥 کل دانلودها: <b>{}</b>\n🚀 ارسال >50MB (MTProto): <b>{}</b>\n🧠 هسته هوشمند: <b>Core v4.2</b>\n🤖 نمونه: <b>{}</b>",
                 u, g, b, d, mt_s, if cfg.is_bot2 { "Bot 2" } else { "Bot 1" }
             );
             let _ = tg.edit_html(chat_id, msg_id, &txt, Some(build_admin_panel_kb())).await;

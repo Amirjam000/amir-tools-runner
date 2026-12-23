@@ -1,15 +1,18 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v9.1.0 EDITION (AGENT CORE v4.1)
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v9.2.0 EDITION (AGENT CORE v4.2)
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
-//! - Agent Core v4.1: Telegram HTML sanitizer (`format_llm_to_telegram_html` fixing `<h>`/`<h1>`/`<p>`/`<br>`),
-//!   user-driven safe self-capability extension (`/addtool` + Layer-0 deterministic `audit_capability_safety`
-//!   + persisted `triggers` recall), interactive clarification (`clarify` full-width buttons + Cancel + auto-resume),
-//!   live cancelable status card (`🚀 Amir Tools · Agent`), autonomous self-forging Python tools
-//!   (`forge_tool` + persisted `forged_<name>` in 4-layer AST & env-wiped sandbox + `/tools`),
-//!   adaptive fast-path, per-user AI personas (/persona), episodic memory (/memory),
-//!   deep multi-source research (/deep), instant URL/text summarizer (/tldr), one-tap routines (/routine),
-//!   per-tool circuit breaker + 20s TTL cache + self-verification critic gate + /corehealth telemetry
+//! - Agent Core v4.2: Sub-second decision router (Google Gemini Decisions API cascade),
+//!   multi-message sequential delivery (`{"messages": [...]}` / `<<<MSG>>>` / `send_chat_message`),
+//!   full access to ALL 32 built-in bot tools + all persisted `forged_<name>` tools,
+//!   guaranteed autonomous self-forging (`/addtool` + Layer-0 `audit_capability_safety`
+//!   + Anti-Refusal Critic Gate + 4-layer AST env-wiped sandbox + `/tools`),
+//!   Telegram HTML sanitizer (`format_llm_to_telegram_html` fixing `<h>`/`<h1>`/`<p>`/`<br>`),
+//!   interactive clarification (`clarify` full-width buttons + Cancel + auto-resume),
+//!   live cancelable status card (`🚀 Amir Tools · Agent`), adaptive fast-path,
+//!   per-user AI personas (/persona), episodic memory (/memory), deep multi-source research (/deep),
+//!   instant URL/text summarizer (/tldr), one-tap routines (/routine),
+//!   per-tool circuit breaker + 20s TTL cache + /corehealth telemetry
 //! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
 //! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
 //! - Cluster leader lease election, heartbeat & graceful SIGTERM release
@@ -118,7 +121,7 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v9.1.0 (Core v4.1) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
+        "🦀 Amir Tools Rust v9.2.0 (Core v4.2) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
         if cfg.is_bot2 { "Bot 2" } else { "Bot 1" },
         cfg.db_path.display(),
         if cfg.mtproto_enabled { "ON" } else { "OFF" },
@@ -308,6 +311,38 @@ async fn handle_inline_query(app: &App, iq: InlineQuery) {
     app.tg.answer_inline(&iq.id, json!(results), 5).await;
 }
 
+async fn send_ai_html_parts(
+    app: &App,
+    chat_id: i64,
+    raw_reply: &str,
+    reply_to: Option<i64>,
+    effect: Option<&str>,
+) {
+    if raw_reply.trim().is_empty() {
+        return;
+    }
+    let formatted = ai::format_llm_to_telegram_html(raw_reply);
+    let parts = ai::split_ai_reply_parts(&formatted);
+    for (idx, part) in parts.into_iter().enumerate() {
+        if part.trim().is_empty() {
+            continue;
+        }
+        if idx > 0 {
+            app.tg.send_action(chat_id, "typing").await;
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+        let rep = if idx == 0 { reply_to } else { None };
+        if idx == 0 && effect.is_some() {
+            let _ = app
+                .tg
+                .send_html_full(chat_id, &part, rep, None, effect, true)
+                .await;
+        } else {
+            let _ = app.tg.send_html(chat_id, &part, rep, None).await;
+        }
+    }
+}
+
 fn spawn_clarify_resume(app: App, rec: db::PendingClarification, chosen: String, is_bot_admin: bool) {
     tokio::spawn(async move {
         let resumed_q = format!(
@@ -339,10 +374,7 @@ fn spawn_clarify_resume(app: App, rec: db::PendingClarification, chosen: String,
         .await
         {
             ai::AgentTurnOutcome::Reply(ans) => {
-                let _ = app
-                    .tg
-                    .send_html(rec.chat_id, &ai::format_llm_to_telegram_html(&ans), rep, None)
-                    .await;
+                send_ai_html_parts(&app, rec.chat_id, &ans, rep, None).await;
             }
             ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
         }
@@ -591,7 +623,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
                 chat_id,
                 msg_id,
                 &format!(
-                    "🎭 <b>شخصیت دستیار هوشمند (نسل ۴.۱)</b>\n\n✅ حالت فعال شما: <b>{}</b>\n<i>{}</i>",
+                    "🎭 <b>شخصیت دستیار هوشمند (نسل ۴.۲)</b>\n\n✅ حالت فعال شما: <b>{}</b>\n<i>{}</i>",
                     ps.title,
                     html_escape(ps.guide)
                 ),
@@ -624,14 +656,14 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     app.tg.answer_cb(&cb.id, None, false).await;
     match data.as_str() {
         "ui_main" => {
-            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v9.1.0)</b>", Some(main_menu_kb(is_bot_admin))).await;
+            let _ = app.tg.edit_html(chat_id, msg_id, "🏠 <b>منوی اصلی Amir Tools (Rust v9.2.0)</b>", Some(main_menu_kb(is_bot_admin))).await;
         }
         "ui_persona" => {
             let cur = app.store.get_user_persona(uid);
             let ps = ai::persona_spec(&cur);
             let _ = app.tg.send_html(
                 chat_id,
-                &format!("🎭 <b>شخصیت و لحن دستیار (نسل ۴.۱)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>", ps.title, html_escape(ps.guide)),
+                &format!("🎭 <b>شخصیت و لحن دستیار (نسل ۴.۲)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>", ps.title, html_escape(ps.guide)),
                 Some(msg_id),
                 Some(ai::build_persona_kb(&cur)),
             ).await;
@@ -639,7 +671,7 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
         "ui_routine" => {
             let _ = app.tg.send_html(
                 chat_id,
-                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v9.1.0)</b>\n\nیکی را بزنید یا با <code>/routine save نام | دستور</code> روتین شخصی بسازید:",
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v9.2.0)</b>\n\nیکی را بزنید یا با <code>/routine save نام | دستور</code> روتین شخصی بسازید:",
                 Some(msg_id),
                 Some(ai::build_routine_kb(&app.store, uid)),
             ).await;
@@ -672,9 +704,11 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
 }
 
 fn help_text() -> &'static str {
-    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v9.1.0 — هسته نسل ۴.۱)</b>\n\n\
-     🧠 <b>هسته هوشمند نسل ۴.۱ و نوآوری‌های v9.1.0:</b>\n\
-     • <b>افزودن قابلیت جدید با دستور کاربر</b> — با <code>/addtool شرح قابلیت</code> یا مستقیم در چت بگویید «به خودت قابلیت ... اضافه کن»؛ در صورت ایمن بودن، ایجنت ابزار پایتون آن را می‌سازد، تست و برای همیشه ذخیره می‌کند!\n\
+    "📚 <b>راهنمای سریع دستورات Amir Tools (Rust v9.2.0 — هسته نسل ۴.۲)</b>\n\n\
+     🧠 <b>هسته هوشمند نسل ۴.۲ و نوآوری‌های v9.2.0:</b>\n\
+     • <b>مسیریاب تصمیم‌گیر هوشمند + دسترسی کامل به تمام ۳۲+ ابزار ربات</b> — دستیار به همه ابزارهای بازار، بنر سه‌بعدی، هشدار قیمت، یادآور، QR، IP، رمز/هش، ایمیل موقت، سرگرمی و ابزارهای خودساخته دسترسی مستقیم دارد\n\
+     • <b>ارسال چندپیامه پشت سر هم</b> — اگر بگویید «در یه پیام بنویس ... و در پیام بعدی بنویس ...»، تمام پیام‌ها کامل و به‌ترتیب ارسال می‌شوند\n\
+     • <b>ساخت خودکار قابلیت جدید</b> — هر وقت قابلیتی موجود نباشد (یا با <code>/addtool شرح قابلیت</code>)، در صورت ایمن بودن، ایجنت خودش ابزار پایتون آن را در سندباکس می‌سازد، تست و برای همیشه ذخیره می‌کند!\n\
      • <b>شفاف‌سازی تعاملی (Clarify)</b> — وقتی درخواست مبهم باشد، ایجنت دکمه‌های انتخاب و انصراف نمایش می‌دهد و با کلیک یا ریپلای ادامه می‌دهد\n\
      • <code>/addtool شرح</code> — درخواست مستقیم افزودن قابلیت ایمن به ایجنت (ممیزی امنیتی لایه صفر + سندباکس)\n\
      • <code>/tools</code> — لیست و مدیریت ابزارهای خودساخته ایجنت (<code>/tools del نام</code>)\n\
@@ -683,7 +717,7 @@ fn help_text() -> &'static str {
      • <code>/deep موضوع</code> — تحقیق عمیق چندمنبعی موازی با گزارش اجرایی و منابع\n\
      • <code>/tldr لینک یا ریپلای</code> — خلاصه‌ساز فوق‌سریع مقاله و پیام‌های طولانی\n\
      • <code>/routine</code> — روتین‌های یک‌کلیکی (صبح‌بخیر، نبض بازار، تمرکز و روتین شخصی)\n\
-     • <code>/agent سوال</code> — اجرای مستقیم هسته دستیار با ۲۲+ ابزار زنده و کارت وضعیت قابل لغو\n\n\
+     • <code>/agent سوال</code> — اجرای مستقیم هسته دستیار با دسترسی به همه ۳۲+ ابزار زنده و کارت وضعیت قابل لغو\n\n\
      💹 <b>بازار و ابزارهای مالی:</b>\n\
      • <code>قیمت دلار</code> | <code>قیمت تتر</code> | <code>قیمت طلا</code> | <code>قیمت BTC</code> — بنر سه‌بعدی میراث ایران\n\
      • <code>/bubble</code> — تحلیل اختلاف دلار آزاد/تتر و حباب طلای ۱۸\n\
@@ -822,7 +856,7 @@ async fn handle_message(app: &App, msg: Message) {
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v9.1.0 — هسته هوشمند نسل ۴.۱)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه Rust v9.2.0 — هسته هوشمند نسل ۴.۲)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -841,7 +875,7 @@ async fn handle_message(app: &App, msg: Message) {
                 return;
             }
             let (u, g, b, d) = app.store.counts();
-            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v9.1.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
+            let txt = format!("👑 <b>پنل مدیریت Amir Tools (Rust v9.2.0)</b>\n\n👥 کاربران: <b>{}</b> | گروه‌ها: <b>{}</b> | بن: <b>{}</b> | دانلود: <b>{}</b>", u, g, b, d);
             let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), Some(admin::build_admin_panel_kb())).await;
             return;
         }
@@ -1124,7 +1158,7 @@ async fn handle_message(app: &App, msg: Message) {
                     .tg
                     .send_html(
                         chat_id,
-                        "🛠 <b>افزودن قابلیت جدید و ایمن به ایجنت (v9.1.0)</b>\n\n\
+                        "🛠 <b>افزودن قابلیت جدید و ایمن به ایجنت (v9.2.0)</b>\n\n\
                          شرح قابلیتی که می‌خواهید به ایجنت اضافه شود را بنویسید (یا مستقیم در چت بگویید «به خودت قابلیت ... اضافه کن»).\n\
                          نمونه:\n<code>/addtool محاسبه شاخص BMI و وضعیت وزن با قد و وزن</code>\n\n\
                          🛡 <i>تمام درخواست‌ها پیش از ساخت توسط ممیزی امنیتی لایه صفر بررسی می‌شوند و در سندباکس ایزوله تست می‌گردند.</i>",
@@ -1174,17 +1208,7 @@ async fn handle_message(app: &App, msg: Message) {
             .await
             {
                 ai::AgentTurnOutcome::Reply(ans) => {
-                    let _ = app
-                        .tg
-                        .send_html_full(
-                            chat_id,
-                            &ai::format_llm_to_telegram_html(&ans),
-                            Some(msg.message_id),
-                            None,
-                            Some(EFFECT_FIRE),
-                            true,
-                        )
-                        .await;
+                    send_ai_html_parts(app, chat_id, &ans, Some(msg.message_id), Some(EFFECT_FIRE)).await;
                 }
                 ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
             }
@@ -1210,17 +1234,7 @@ async fn handle_message(app: &App, msg: Message) {
             .await
             {
                 ai::AgentTurnOutcome::Reply(ans) => {
-                    let _ = app
-                        .tg
-                        .send_html_full(
-                            chat_id,
-                            &ai::format_llm_to_telegram_html(&ans),
-                            Some(msg.message_id),
-                            None,
-                            Some(EFFECT_FIRE),
-                            true,
-                        )
-                        .await;
+                    send_ai_html_parts(app, chat_id, &ans, Some(msg.message_id), Some(EFFECT_FIRE)).await;
                 }
                 ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
             }
@@ -1239,7 +1253,7 @@ async fn handle_message(app: &App, msg: Message) {
             let ps = ai::persona_spec(&cur);
             let _ = app.tg.send_html(
                 chat_id,
-                &format!("🎭 <b>شخصیت و لحن دستیار هوشمند (نسل ۴.۱)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>\n\nیکی از حالت‌های زیر را انتخاب کنید:", ps.title, html_escape(ps.guide)),
+                &format!("🎭 <b>شخصیت و لحن دستیار هوشمند (نسل ۴.۲)</b>\n\nحالت فعلی شما: <b>{}</b>\n<i>{}</i>\n\nیکی از حالت‌های زیر را انتخاب کنید:", ps.title, html_escape(ps.guide)),
                 Some(msg.message_id),
                 Some(ai::build_persona_kb(&cur)),
             ).await;
@@ -1277,7 +1291,7 @@ async fn handle_message(app: &App, msg: Message) {
             }
             app.tg.send_action(chat_id, "typing").await;
             let ans = ai::run_deep_research(&app.tg.http, &app.cfg, &app.store, &topic).await;
-            let _ = app.tg.send_html(chat_id, &ai::format_llm_to_telegram_html(&ans), Some(msg.message_id), None).await;
+            send_ai_html_parts(app, chat_id, &ans, Some(msg.message_id), None).await;
             return;
         }
         "/tldr" | "/summary" => {
@@ -1292,7 +1306,7 @@ async fn handle_message(app: &App, msg: Message) {
             }
             app.tg.send_action(chat_id, "typing").await;
             let ans = ai::run_tldr_summarize(&app.tg.http, &app.cfg, &app.store, &src_txt, is_bot_admin).await;
-            let _ = app.tg.send_html(chat_id, &ai::format_llm_to_telegram_html(&ans), Some(msg.message_id), None).await;
+            send_ai_html_parts(app, chat_id, &ans, Some(msg.message_id), None).await;
             return;
         }
         "/routine" | "/macro" => {
@@ -1327,7 +1341,7 @@ async fn handle_message(app: &App, msg: Message) {
             }
             let _ = app.tg.send_html(
                 chat_id,
-                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v9.1.0)</b>\n\nیکی را انتخاب کنید یا روتین شخصی بسازید:\n• <code>/routine save نام | دستور دلخواه</code>\n• <code>/routine run نام</code> · <code>/routine del نام</code>",
+                "⚡ <b>روتین‌های هوشمند یک‌کلیکی (v9.2.0)</b>\n\nیکی را انتخاب کنید یا روتین شخصی بسازید:\n• <code>/routine save نام | دستور دلخواه</code>\n• <code>/routine run نام</code> · <code>/routine del نام</code>",
                 Some(msg.message_id),
                 Some(ai::build_routine_kb(&app.store, uid)),
             ).await;
@@ -1340,7 +1354,7 @@ async fn handle_message(app: &App, msg: Message) {
         "/corehealth" if is_bot_admin => {
             if args.eq_ignore_ascii_case("reset") {
                 ai::core_health_reset();
-                let _ = app.tg.send_html(chat_id, "✅ کش خواندنی و مدار محافظ تمام ابزارهای هسته v4.1 ریست شد.", Some(msg.message_id), None).await;
+                let _ = app.tg.send_html(chat_id, "✅ کش خواندنی و مدار محافظ تمام ابزارهای هسته v4.2 ریست شد.", Some(msg.message_id), None).await;
             } else {
                 let _ = app.tg.send_html(chat_id, &ai::core_health_report_text(&app.store), Some(msg.message_id), None).await;
             }
@@ -1411,7 +1425,7 @@ async fn handle_message(app: &App, msg: Message) {
         return;
     }
 
-    // 9. Multi-tier Agent Core v4.1 live reply (sanitized Telegram HTML, cancelable status card, clarify & safe self-forging tools)
+    // 9. Multi-tier Agent Core v4.2 live reply (Google Decisions API, multi-message delivery, full 32+ tools, guaranteed self-forging)
     let is_grp_adm = if is_private { false } else { app.tg.is_admin(chat_id, uid).await };
     let scope = if is_private { "pv" } else { "group" };
     match ai::core_run_agent_live(
@@ -1431,10 +1445,7 @@ async fn handle_message(app: &App, msg: Message) {
     .await
     {
         ai::AgentTurnOutcome::Reply(reply) => {
-            let _ = app
-                .tg
-                .send_html(chat_id, &ai::format_llm_to_telegram_html(&reply), Some(msg.message_id), None)
-                .await;
+            send_ai_html_parts(app, chat_id, &reply, Some(msg.message_id), None).await;
             app.tg.set_reaction(chat_id, msg.message_id, "👌").await;
         }
         ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
