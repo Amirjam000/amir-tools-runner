@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+type SpamWindowMap = Arc<Mutex<HashMap<i64, Vec<(f64, String)>>>>;
+
 #[derive(Clone)]
 pub struct SpamGuard {
-    windows: Arc<Mutex<HashMap<i64, Vec<(f64, String)>>>>,
+    windows: SpamWindowMap,
     last_owner_alert: Arc<Mutex<HashMap<i64, f64>>>,
 }
 
@@ -71,6 +73,12 @@ pub fn eval_spam_burst_pure(
         }
     }
     None
+}
+
+impl Default for SpamGuard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SpamGuard {

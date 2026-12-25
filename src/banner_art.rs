@@ -199,7 +199,7 @@ fn raw_bg_for(sym: &str) -> &'static RgbaImage {
     if let Some(key) = known_key(&up) {
         if let Ok(r) = bg_raw_cache().read() {
             if let Some(im) = r.get(key) {
-                return *im;
+                return im;
             }
         }
         let decoded = Box::leak(Box::new(decode_bg_scaled(
@@ -422,7 +422,7 @@ pub fn ui_atlas() -> &'static GrayImage {
             .expect("embedded ui_atlas.png must decode")
             .to_luma8();
         assert_eq!(img.dimensions(), (ATLAS_W, ATLAS_H), "ui_atlas.png dimension mismatch");
-        assert!(ATLAS_H_REF > ATLAS_FONT_PX, "invalid atlas reference height");
+        const { assert!(ATLAS_H_REF > ATLAS_FONT_PX, "invalid atlas reference height") };
         img
     })
 }

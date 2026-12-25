@@ -1,8 +1,16 @@
 [package]
 name = "amir_tools_bot"
-version = "9.3.0"
+version = "10.0.0"
 edition = "2021"
-description = "Amir Tools Telegram bot - native Rust v9.3.0 edition (Agent Core v4.3: Bot 2 Telegram Bot Premium & Iranian Premium Emojis, streamed drafts with Stop, guest mode, checklists, copy_text buttons, hardened 4-tier failover & decisions router, 33+ built-in & self-forged tools, Multi-Era 3D banners, SQLite + Neon/D1, MTProto 2GB, anti-spam ghost-ban)"
+description = "Amir Tools Telegram bot - native Rust v10.0.0 edition (Agent Core v4.3, Bot 1 & Bot 2 Premium, SQLite + Postgres/Neon/D1 multi-DB, MTProto 2GB, Group Management, Media & Creative Tools, Anti-Spam Shield)"
+
+[lib]
+name = "amir_tools_bot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "amir_tools_bot"
+path = "src/main.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -29,6 +37,11 @@ grammers-client = { version = "0.12", default-features = false, features = ["fs"
 grammers-mtsender = "0.12"
 grammers-session = { version = "0.12", default-features = false }
 grammers-tl-types = "0.12"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
 opt-level = 3

@@ -681,6 +681,7 @@ fn fill_radial_glow(img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, cx: f32, cy: f32, 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_line_aa(img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, col: [u8; 3], a: f32) {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -1539,10 +1540,12 @@ mod tests {
 
     #[test]
     fn test_spread_bubble_math_and_card_png() {
-        let mut snap = MarketSnapshot::default();
-        snap.usd_free_irt = 82_000.0;
-        snap.usdt_irt = 85_000.0;
-        snap.gold18_irt = 4_800_000.0;
+        let mut snap = MarketSnapshot {
+            usd_free_irt: 82_000.0,
+            usdt_irt: 85_000.0,
+            gold18_irt: 4_800_000.0,
+            ..MarketSnapshot::default()
+        };
         snap.coins_usd.insert("PAXG".to_string(), 2_700.0);
         let sb = compute_spread_bubble(&snap);
         assert_eq!(sb.spread_toman, 3_000.0);

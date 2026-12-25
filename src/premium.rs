@@ -945,6 +945,161 @@ pub fn build_b2premium_dashboard(is_bot2: bool, store: &Store) -> String {
     )
 }
 
+/// Decorates a Telegram poll question and options with Bot 2 custom emojis when active.
+pub fn pe_decorate_poll(question: &str, options: &[String], is_bot2: bool) -> (String, Vec<String>) {
+    if !is_bot2 || !pe_is_active() {
+        return (question.to_string(), options.to_vec());
+    }
+    let dq = pe_decorate_html(question);
+    let dopts = options.iter().map(|o| pe_decorate_html(o)).collect();
+    (dq, dopts)
+}
+
+/// Decorates media captions with Bot 2 custom emojis when active.
+pub fn pe_decorate_media(caption: &str, is_bot2: bool) -> String {
+    if !is_bot2 || !pe_is_active() {
+        return caption.to_string();
+    }
+    pe_decorate_html(caption)
+}
+
+/// Builds an interactive 24-variant inline picker (`pep:{cid}:{emoji}`) for an emoji.
+pub fn build_pemoji_picker_kb(emoji: &str) -> Option<(String, Keyboard)> {
+    let variants = pe_find_variants(emoji);
+    if variants.is_empty() {
+        return None;
+    }
+    let norm = pe_norm(emoji);
+    let btns: Vec<InlineBtn> = variants
+        .into_iter()
+        .take(24)
+        .enumerate()
+        .map(|(i, (cid, _pack))| {
+            let mut b = InlineBtn::cb(format!("#{}", i + 1), format!("pep:{}:{}", cid, norm));
+            b.icon_custom_emoji_id = Some(cid);
+            b
+        })
+        .collect();
+    let kb = crate::tg::tidy_inline_rows(btns, 4);
+    let header = format!(
+        "✨ <b>انتخاب ایموجی پریمیوم برای {}</b>\nروی یکی از نمونه‌های زیر بزنید:",
+        html_escape(&norm)
+    );
+    Some((header, kb))
+}
+
+/// Handles `pep:{custom_emoji_id}:{emoji}` inline picker selection callbacks.
+pub async fn handle_pemoji_callback(
+    tg: &TgClient,
+    store: &Store,
+    cb_id: &str,
+    chat_id: i64,
+    msg_id: i64,
+    data: &str,
+) -> bool {
+    let Some(rest) = data.strip_prefix("pep:") else {
+        return false;
+    };
+    let mut parts = rest.splitn(2, ':');
+    let cid = parts.next().unwrap_or("").trim();
+    let emoji = parts.next().unwrap_or("").trim();
+    if cid.is_empty() || emoji.is_empty() {
+        tg.answer_cb(cb_id, Some("⚠️ داده نامعتبر."), true).await;
+        return true;
+    }
+    if pe_apply_single_override(store, emoji, cid) {
+        tg.answer_cb(cb_id, Some("✅ ایموجی پریمیوم ذخیره شد."), false).await;
+        let _ = tg
+            .edit_html(
+                chat_id,
+                msg_id,
+                &format!(
+                    "✅ برای {} ایموجی پریمیوم <tg-emoji emoji-id=\"{}\">{}</tg-emoji> انتخاب شد.",
+                    html_escape(emoji),
+                    html_escape(cid),
+                    html_escape(emoji)
+                ),
+                None,
+            )
+            .await;
+    } else {
+        tg.answer_cb(cb_id, Some("⚠️ ذخیره ناموفق بود."), true).await;
+    }
+    true
+}
+
+/// Extracts `custom_emoji` entities from a message (or its replied-to message)
+/// and resolves them to `(custom_emoji_id, fallback_emoji)` via `getCustomEmojiStickers`.
+pub async fn extract_custom_emoji_ids_from_msg(
+    tg: &TgClient,
+    msg: &crate::tg::Message,
+) -> Vec<(String, String)> {
+    let mut ids: Vec<String> = Vec::new();
+    let collect = |ents: &Option<Vec<serde_json::Value>>, out: &mut Vec<String>| {
+        if let Some(arr) = ents {
+            for e in arr {
+                if e.get("type").and_then(|v| v.as_str()) == Some("custom_emoji") {
+                    if let Some(cid) = e.get("custom_emoji_id").and_then(|v| v.as_str()) {
+                        let c = cid.trim().to_string();
+                        if !c.is_empty() && !out.contains(&c) {
+                            out.push(c);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    collect(&msg.entities, &mut ids);
+    collect(&msg.caption_entities, &mut ids);
+    if let Some(ref rep) = msg.reply_to_message {
+        collect(&rep.entities, &mut ids);
+        collect(&rep.caption_entities, &mut ids);
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    ids.truncate(50);
+    let mut resolved = Vec::new();
+    if let Ok(val) = tg
+        .call("getCustomEmojiStickers", &serde_json::json!({ "custom_emoji_ids": ids }))
+        .await
+    {
+        if let Some(arr) = val.as_array() {
+            for st in arr {
+                let cid = st.get("custom_emoji_id").and_then(|v| v.as_str()).unwrap_or("");
+                let em = st.get("emoji").and_then(|v| v.as_str()).unwrap_or("");
+                if !cid.is_empty() && !em.is_empty() {
+                    resolved.push((cid.to_string(), em.to_string()));
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Validates that a Telegram sticker pack exists and is a `custom_emoji` set via `getStickerSet`.
+pub async fn validate_sticker_set(tg: &TgClient, set_name: &str) -> Result<usize, String> {
+    let clean = set_name.trim();
+    if clean.is_empty() {
+        return Err("نام پک خالی است.".to_string());
+    }
+    match tg.call("getStickerSet", &serde_json::json!({ "name": clean })).await {
+        Ok(val) => {
+            let cnt = val
+                .get("stickers")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            if cnt == 0 {
+                Err("پک خالی است.".to_string())
+            } else {
+                Ok(cnt)
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,5 +1247,17 @@ mod tests {
         // Rejects code longer than 256 chars
         let too_long = format!("<code>{}</code>", "a".repeat(260));
         assert!(b2ai_attach_copy_btn(&too_long, None, true, true).is_none());
+    }
+
+    #[test]
+    fn test_pe_decorate_poll_media_and_picker() {
+        let opts = vec!["گزینه 🔥 اول".to_string(), "گزینه ✨ دوم".to_string()];
+        // Bot 1 leaves poll/media undecorated
+        let (q1, o1) = pe_decorate_poll("سوال 🔥؟", &opts, false);
+        assert_eq!(q1, "سوال 🔥؟");
+        assert_eq!(o1, opts);
+        assert_eq!(pe_decorate_media("کپشن 🔥", false), "کپشن 🔥");
+        // Picker returns None safely when no variants are loaded for an unknown symbol
+        assert!(build_pemoji_picker_kb("🪨").is_none());
     }
 }

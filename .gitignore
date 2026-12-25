@@ -11,6 +11,19 @@ server_storage/
 amir-rust-agent
 
 host_bot_engine.py
+host_bot_engine_334642b.py
+host_bot_engine_*.py
 bot_db.b64
 db_dump.sql
 
+# Local agent workspace, reference snapshots & runtime artifacts
+.agents/
+*.db*
+*.sqlite*
+db_active.json
+bot2.pid
+backups/
+.env
+amir_tools_bot
+amir-tools-bot
+dist/

@@ -193,7 +193,7 @@ pub async fn handle_group_admin_text(
         let _ = tg
             .send_html(
                 chat_id,
-                &format!("⚙️ <b>پنل مدیریت گروه «{}»</b>\n🔴 قفل  |  🟢 آزاد\nسقف اخطار: <b>{}</b> ({})", html_escape(&gs.title), gs.max_warns, html_escape(&gs.warn_punishment)),
+                &format!("⚙️ <b>پنل مدیریت گروه «{}»</b>\n🔴 قفل  |  🟢 آزاد\nسقف اخطار: <b>{}</b> ({})", html_escape(&gs.title), gs.max_warns, html_escape(&gs.warn_action)),
                 Some(msg.message_id),
                 Some(build_group_panel_kb(chat_id, &gs)),
             )
@@ -218,7 +218,7 @@ pub async fn handle_group_admin_text(
         let w = store.add_warn(chat_id, tid);
         if w >= gs.max_warns {
             store.clear_warns(chat_id, tid);
-            match gs.warn_punishment.as_str() {
+            match gs.warn_action.as_str() {
                 "ban" | "kick" => {
                     let _ = tg.ban_member(chat_id, tid).await;
                     let _ = tg.send_html(chat_id, &format!("🚫 کاربر <code>{}</code> به سقف اخطار ({}) رسید و اخراج/بن شد.", tid, gs.max_warns), Some(msg.message_id), None).await;

@@ -1246,6 +1246,12 @@ pub fn core_health_reset() {
 pub fn core_health_report_text(store: &Store) -> String {
     let now = epoch_secs();
     let mode = store.get_cfg("agent_core", "all");
+    let dec_cfg = store.get_cfg("core_decision_enabled", "off").to_ascii_lowercase();
+    let dec_status = if matches!(dec_cfg.as_str(), "on" | "1" | "true" | "yes") {
+        "روشن ✅ (on)"
+    } else {
+        "خاموش ⏸ (off)"
+    };
     let (fp, cr, cb_sk, ch, d_ok, d_err, d_fb, d_ms, d_model, d_code, d_lerr, open_cbs, mut ranked) =
         match health_state().lock() {
             Ok(s) => {
@@ -1278,8 +1284,8 @@ pub fn core_health_report_text(store: &Store) -> String {
             }
             Err(_) => (0, 0, 0, 0, 0, 0, 0, 0, String::new(), 0, String::new(), Vec::new(), Vec::new()),
         };
-    ranked.sort_by(|a, b| (b.1.ok + b.1.fail).cmp(&(a.1.ok + a.1.fail)));
-    let d_avg_ms = if d_ok > 0 { d_ms / d_ok } else { 0 };
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.1.ok + a.1.fail));
+    let d_avg_ms = d_ms.checked_div(d_ok).unwrap_or(0);
     let d_lbl = if d_model.is_empty() { "-" } else { &d_model };
     let d_err_line = if d_lerr.is_empty() {
         String::new()
@@ -1294,11 +1300,12 @@ pub fn core_health_report_text(store: &Store) -> String {
     let mut out = format!(
         "🩺 <b>داشبورد سلامت هسته هوشمند ({})</b>\n\
          • حالت فعال‌سازی: <code>{}</code>\n\
-         • موتور تصمیم‌گیر گوگل (Decisions API): موفق <b>{}</b> | خطا <b>{}</b> | فال‌بک <b>{}</b> | میانگین <b>{}ms</b> (<code>{}</code>){}\n\
+         • موتور تصمیم‌گیر (Decisions API): <b>{}</b> | موفق <b>{}</b> | خطا <b>{}</b> | فال‌بک <b>{}</b> | میانگین <b>{}ms</b> (<code>{}</code>){}\n\
          • مسیر فوق‌سریع (بدون مصرف مدل): <b>{}</b> | کش خواندنی: <b>{}</b>\n\
          • اصلاح خودکار دروازه کیفیت: <b>{}</b> | جلوگیری مدار محافظ: <b>{}</b>\n",
         CORE_VERSION,
         html_escape(&mode),
+        dec_status,
         d_ok,
         d_err,
         d_fb,
@@ -1679,8 +1686,8 @@ pub async fn core_google_decide(
     is_bot_admin: bool,
     forged_tools: &[ForgedToolRec],
 ) -> Option<CoreDecision> {
-    let enabled = store.get_cfg("core_decision_enabled", "on").to_ascii_lowercase();
-    if matches!(enabled.as_str(), "off" | "0" | "false" | "no") {
+    let enabled = store.get_cfg("core_decision_enabled", "off").to_ascii_lowercase();
+    if !matches!(enabled.as_str(), "on" | "1" | "true" | "yes") {
         return None;
     }
     let allowed_specs: Vec<&ToolSpec> = CORE_TOOL_SPECS
@@ -2495,7 +2502,7 @@ pub async fn run_deep_research(
     let mut blocks = Vec::new();
     let mut urls = Vec::new();
     let mut seen_dom = HashSet::new();
-    for (title, url, snip) in r1.into_iter().chain(r2.into_iter()) {
+    for (title, url, snip) in r1.into_iter().chain(r2) {
         let dom = url
             .trim_start_matches("https://")
             .trim_start_matches("http://")
@@ -2697,6 +2704,10 @@ pub const CORE_TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { num: 31, name: "temp_email", params: "", desc: "ساخت یک آدرس ایمیل موقت اختصاصی فوری برای کاربر.", parallel_safe: false, admin_only: false },
     ToolSpec { num: 32, name: "fun_and_games", params: "kind: str, move?: str", desc: "سرگرمی و بازی: fal (فال حافظ) | joke (جوک فارسی) | quote (جمله انگیزشی) | quiz (سوال مسابقه) | rps (سنگ کاغذ قیچی با move) | flip (شیر یا خط).", parallel_safe: true, admin_only: false },
     ToolSpec { num: 33, name: "send_checklist", params: "title: str, items: list[str]", desc: "ساخت و ارسال چک‌لیست تعاملی تلگرام (با قابلیت تیک‌زدن در بات دوم پریمیوم و قالب مرتب در همه چت‌ها).", parallel_safe: false, admin_only: false },
+    ToolSpec { num: 34, name: "list_9router_skills", params: "", desc: "نمایش فهرست تمام مهارت‌های (Skills) جاسازی‌شدهٔ 9Router برای قابلیت‌های مختلف.", parallel_safe: true, admin_only: false },
+    ToolSpec { num: 35, name: "read_9router_skill", params: "name: str", desc: "خواندن محتوای کامل یک مهارت 9Router بر اساس نام/اسلاگ (مثل 9router، 9router-chat، 9router-image، 9router-tts، 9router-stt، 9router-embeddings، 9router-video، 9router-web-fetch، 9router-web-search، 9router-readme).", parallel_safe: true, admin_only: false },
+    ToolSpec { num: 36, name: "generate_image", params: "prompt: str, aspect_ratio?: str, model?: str", desc: "ساخت تصویر جدید با هوش مصنوعی (aspect_ratio: 1:1 | 16:9 | 9:16 | 4:3 | 3:4 | 21:9؛ model اختیاری: agy | muse).", parallel_safe: false, admin_only: false },
+    ToolSpec { num: 37, name: "generate_video", params: "prompt: str, duration?: int, aspect_ratio?: str", desc: "ساخت ویدیو کوتاه با هوش مصنوعی از روی متن (duration بین ۴ تا ۳۰ ثانیه، aspect_ratio: 16:9 | 9:16 | 1:1 | 4:3 | 3:4 | 21:9).", parallel_safe: false, admin_only: false },
 ];
 
 pub fn core_canonical_tool(raw: &str) -> &str {
@@ -2731,6 +2742,10 @@ pub fn core_canonical_tool(raw: &str) -> &str {
         "password" | "pass" | "sha" | "sha256" | "hash" => "security_utils",
         "tempmail" | "disposable_email" => "temp_email",
         "fal" | "hafez" | "joke" | "quote" | "quiz" | "rps" | "flip" | "game" => "fun_and_games",
+        "9router_skills" | "skills_9router" | "list_skills" => "list_9router_skills",
+        "9router_skill" | "read_skill" | "get_9router_skill" => "read_9router_skill",
+        "draw_image" | "make_image" | "create_image" => "generate_image",
+        "make_video" | "create_video" | "video_gen" | "muse_video" => "generate_video",
         _ => {
             for sp in CORE_TOOL_SPECS {
                 if sp.name == n {
@@ -3509,6 +3524,107 @@ async fn run_core_tool(
                 _ => crate::innovations::hafez_fal(),
             }
         }
+        "list_9router_skills" => crate::skills_9router::list_skills_summary(),
+        "read_9router_skill" => {
+            let slug = args
+                .get("name")
+                .or_else(|| args.get("slug"))
+                .or_else(|| args.get("skill"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(q);
+            match crate::skills_9router::get_skill(slug) {
+                Some(sk) => crate::skills_9router::render_skill_for_agent(sk, is_admin, 8000),
+                None => format!(
+                    "مهارت «{}» پیدا نشد.\n{}",
+                    slug,
+                    crate::skills_9router::list_skills_summary()
+                ),
+            }
+        }
+        "generate_image" => {
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("description"))
+                .or_else(|| args.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(q);
+            let aspect = args
+                .get("aspect_ratio")
+                .or_else(|| args.get("aspect"))
+                .or_else(|| args.get("size"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("1:1");
+            let pref = args.get("model").or_else(|| args.get("engine")).and_then(|v| v.as_str());
+            match crate::agy_image::generate_image_bytes(http, cfg, store, prompt, aspect, pref).await {
+                Ok((bytes, _eng)) => {
+                    if let Some(tgc) = tg {
+                        let tmp = cfg.tmp_dir().join(format!("gen_{}.png", uuid::Uuid::new_v4()));
+                        let _ = std::fs::create_dir_all(cfg.tmp_dir());
+                        if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                            let _ = tgc
+                                .send_file(
+                                    chat_id,
+                                    "sendPhoto",
+                                    "photo",
+                                    &tmp,
+                                    "generated.png",
+                                    &format!("🎨 <b>{}</b>", html_escape(&truncate_str(prompt.trim(), 200))),
+                                    reply_to,
+                                    None,
+                                )
+                                .await;
+                            let _ = tokio::fs::remove_file(&tmp).await;
+                        }
+                        sent_msgs_count.fetch_add(1, Ordering::SeqCst);
+                        return ("✅ تصویر تولید و ارسال شد.".to_string(), false, true);
+                    }
+                    format!("✅ تصویر تولید شد ({} بایت).", bytes.len())
+                }
+                Err(e) => format!("⚠️ تولید تصویر ناموفق بود: {}", scrub_secrets_text(&e)),
+            }
+        }
+        "generate_video" => {
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("description"))
+                .or_else(|| args.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(q);
+            let dur = as_f(&["duration", "seconds", "len"], 6.0) as i64;
+            let aspect = args
+                .get("aspect_ratio")
+                .or_else(|| args.get("aspect"))
+                .or_else(|| args.get("size"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("16:9");
+            match crate::muse_media::generate_video_muse(http, cfg, store, prompt, dur, aspect, None, None).await {
+                Ok(bytes) => {
+                    if let Some(tgc) = tg {
+                        let tmp = cfg.tmp_dir().join(format!("vid_{}.mp4", uuid::Uuid::new_v4()));
+                        let _ = std::fs::create_dir_all(cfg.tmp_dir());
+                        if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                            let _ = tgc
+                                .send_file(
+                                    chat_id,
+                                    "sendVideo",
+                                    "video",
+                                    &tmp,
+                                    "generated.mp4",
+                                    &format!("🎬 <b>{}</b>", html_escape(&truncate_str(prompt.trim(), 200))),
+                                    reply_to,
+                                    None,
+                                )
+                                .await;
+                            let _ = tokio::fs::remove_file(&tmp).await;
+                        }
+                        sent_msgs_count.fetch_add(1, Ordering::SeqCst);
+                        return ("✅ ویدیو تولید و ارسال شد.".to_string(), false, true);
+                    }
+                    format!("✅ ویدیو تولید شد ({} بایت).", bytes.len())
+                }
+                Err(e) => format!("⚠️ تولید ویدیو ناموفق بود: {}", scrub_secrets_text(&e)),
+            }
+        }
         _ => format!("ابزار «{}» شناخته نشد.", name),
     };
     (out, false, false)
@@ -3599,7 +3715,7 @@ fn parse_clarify_options(args: &Value) -> Vec<String> {
 /// Core v4 unified autonomous agent loop with live cancelable status card (`🚀 Amir Tools · Agent`),
 /// interactive `clarify` full-width buttons + resume, autonomous self-forging Python tools (`forge_tool`
 /// + persisted `forged_<name>`), fast-path, personas, episodic memory, circuit breaker, 20s TTL cache,
-/// parallel tool execution & self-verification critic gate.
+///   parallel tool execution & self-verification critic gate.
 #[allow(clippy::too_many_arguments)]
 pub async fn core_run_agent_live(
     http: &reqwest::Client,
@@ -3615,6 +3731,43 @@ pub async fn core_run_agent_live(
     is_bot_admin: bool,
     is_group_admin: bool,
 ) -> AgentTurnOutcome {
+    core_run_agent_live_with_reply(
+        http,
+        cfg,
+        store,
+        tg,
+        reply_to,
+        uid,
+        scope,
+        chat_id,
+        question,
+        is_group,
+        is_bot_admin,
+        is_group_admin,
+        None,
+    )
+    .await
+}
+
+/// Live Agent Core turn supporting ephemeral single-message reply context
+/// (`ephemeral_reply_ctx`) that is injected ONLY into the current turn's LLM
+/// prompt and is NEVER persisted into `ai_chat_memory` or personal memory.
+#[allow(clippy::too_many_arguments)]
+pub async fn core_run_agent_live_with_reply(
+    http: &reqwest::Client,
+    cfg: &Config,
+    store: &Store,
+    tg: Option<&TgClient>,
+    reply_to: Option<i64>,
+    uid: i64,
+    scope: &str,
+    chat_id: i64,
+    question: &str,
+    is_group: bool,
+    is_bot_admin: bool,
+    is_group_admin: bool,
+    ephemeral_reply_ctx: Option<&str>,
+) -> AgentTurnOutcome {
     if store.get_cfg("status_ai", "on") == "off" && !is_bot_admin {
         return AgentTurnOutcome::Reply("⚠️ هوش مصنوعی موقتاً توسط مدیریت غیرفعال است.".to_string());
     }
@@ -3629,14 +3782,15 @@ pub async fn core_run_agent_live(
         ));
     }
 
+    let sender_name = store.get_user(uid).map(|u| u.username).unwrap_or_default();
     let t0 = std::time::Instant::now();
     // 1. Deterministic ultra-fast path (<1ms, 0 LLM calls)
     if let Some((ans, tag)) = core_try_fast_path(clean_q) {
         if let Ok(mut s) = health_state().lock() {
             s.fast_path += 1;
         }
-        store.push_chat_turn(scope, chat_id, uid, "user", clean_q);
-        store.push_chat_turn(scope, chat_id, uid, "assistant", &ans);
+        let _ = store.save_ai_chat_turn(chat_id, uid, &sender_name, "user", clean_q);
+        let _ = store.save_ai_chat_turn(chat_id, uid, &cfg.bot_username, "assistant", &ans);
         store.log_core_run(uid, clean_q, 0, tag, "fast_path", t0.elapsed().as_secs_f64());
         return AgentTurnOutcome::Reply(ans);
     }
@@ -3698,7 +3852,11 @@ pub async fn core_run_agent_live(
     }
 
     let persona_key = store.get_user_persona(uid);
-    let user_facts: Vec<String> = store.list_user_memory_facts(uid).into_iter().map(|(_, f)| f).collect();
+    let user_facts: Vec<String> = store
+        .get_permanent_memories_for_user(uid, 30)
+        .into_iter()
+        .map(|m| m.fact)
+        .collect();
     let rules = store.get_cfg("ai_global_rules", "");
     let mut sys_prompt = core_build_system_prompt_v43(
         is_bot_admin,
@@ -3709,7 +3867,26 @@ pub async fn core_run_agent_live(
         &rules,
         decision.as_ref(),
     );
-    let history = store.get_chat_history(scope, chat_id, uid, 8);
+    if is_group {
+        sys_prompt.push_str(
+            "\n\nایزوله‌سازی حافظه گروه: حافظه هر کاربر در گروه کاملاً مستقل است و فقط پیام‌های همین کاربر نمایش داده می‌شوند؛ هرگز اطلاعات کاربران دیگر را حدس نزن و به پیام‌های نامربوط گروه استناد نکن.",
+        );
+        if let Some(grp_rules) = store.get_ai_group_rules(chat_id) {
+            if !grp_rules.trim().is_empty() {
+                sys_prompt.push_str("\n\nقوانین اختصاصی این گروه:\n");
+                sys_prompt.push_str(grp_rules.trim());
+            }
+        }
+    }
+    if let Some(skill_block) = crate::skills_9router::build_on_demand_prompt_block(clean_q, is_bot_admin) {
+        sys_prompt.push_str(&skill_block);
+    }
+    let history = store.get_ai_chat_history(chat_id, uid, 8);
+    let reply_ctx_block = ephemeral_reply_ctx
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n{}", s))
+        .unwrap_or_default();
 
     let mut observations: Vec<String> = Vec::new();
     let mut tools_used: Vec<String> = Vec::new();
@@ -3738,15 +3915,22 @@ pub async fn core_run_agent_live(
             format!("مرحله {}/{} | ابزارهای اجراشده: {}", step, max_steps, tools_used.join(", "))
         };
         let user_msg = format!(
-            "پرسش کاربر: {}{}\n\n[{}]{}\nخروجی بعدی (فقط یک شیء JSON خام):",
+            "پرسش کاربر: {}{}{}\n\n[{}]{}\nخروجی بعدی (فقط یک شیء JSON خام):",
             clean_q.chars().take(1600).collect::<String>(),
+            reply_ctx_block,
             obs_block,
             state_meta,
             if step == max_steps { " ⚠️ آخرین مرحله: حتماً {\"final\": ...} یا {\"messages\": [...]} برگردان." } else { "" }
         );
         let mut msgs = vec![json!({ "role": "system", "content": sys_prompt })];
-        for (role, content) in &history {
-            msgs.push(json!({ "role": role, "content": content.chars().take(600).collect::<String>() }));
+        for turn in &history {
+            let clipped: String = turn.content.chars().take(600).collect();
+            let content = if is_group && turn.role == "user" && !turn.sender_name.trim().is_empty() {
+                format!("[{}]: {}", turn.sender_name.trim(), clipped)
+            } else {
+                clipped
+            };
+            msgs.push(json!({ "role": turn.role, "content": content }));
         }
         msgs.push(json!({ "role": "user", "content": user_msg }));
 
@@ -3826,6 +4010,7 @@ pub async fn core_run_agent_live(
                         original_prompt: clean_q.chars().take(1800).collect(),
                         question: q_text.chars().take(400).collect(),
                         options: opts,
+                        context_summary: String::new(),
                         scope: scope.to_string(),
                         is_group,
                         created_at: epoch_secs() as f64,
@@ -4055,8 +4240,8 @@ pub async fn core_run_agent_live(
 
     let direct_sent = sent_msgs_count.load(Ordering::SeqCst);
     if direct_sent > 0 && (sent_done || final_ans.is_empty()) {
-        store.push_chat_turn(scope, chat_id, uid, "user", clean_q);
-        store.push_chat_turn(scope, chat_id, uid, "assistant", &format!("[{} پیام ارسال شد]", direct_sent));
+        let _ = store.save_ai_chat_turn(chat_id, uid, &sender_name, "user", clean_q);
+        let _ = store.save_ai_chat_turn(chat_id, uid, &cfg.bot_username, "assistant", &format!("[{} پیام ارسال شد]", direct_sent));
         store.log_core_run(uid, clean_q, tools_used.len() as i32 + 1, &tools_used.join(","), "final_direct_msgs", t0.elapsed().as_secs_f64());
         return AgentTurnOutcome::Reply(String::new());
     }
@@ -4072,8 +4257,8 @@ pub async fn core_run_agent_live(
 
     let cleaned = scrub_internal_names(&scrub_secrets_text(&final_ans), uid == cfg.owner_id);
     if outcome == "final" || outcome == "salvaged" {
-        store.push_chat_turn(scope, chat_id, uid, "user", clean_q);
-        store.push_chat_turn(scope, chat_id, uid, "assistant", &cleaned);
+        let _ = store.save_ai_chat_turn(chat_id, uid, &sender_name, "user", clean_q);
+        let _ = store.save_ai_chat_turn(chat_id, uid, &cfg.bot_username, "assistant", &cleaned);
     }
     let elapsed = t0.elapsed().as_secs_f64();
     store.log_core_run(uid, clean_q, tools_used.len() as i32 + 1, &tools_used.join(","), outcome, elapsed);
@@ -4177,10 +4362,14 @@ mod tests {
             assert!(nums.insert(sp.num), "duplicate num {}", sp.num);
             assert!(names.insert(sp.name), "duplicate name {}", sp.name);
         }
-        assert_eq!(CORE_TOOL_SPECS.len(), 33);
-        for n in 1u8..=33 {
+        assert_eq!(CORE_TOOL_SPECS.len(), 37);
+        for n in 1u8..=37 {
             assert!(nums.contains(&n), "missing tool number {}", n);
         }
+        assert_eq!(core_canonical_tool("draw_image"), "generate_image");
+        assert_eq!(core_canonical_tool("muse_video"), "generate_video");
+        assert_eq!(core_canonical_tool("skills_9router"), "list_9router_skills");
+        assert_eq!(core_canonical_tool("read_skill"), "read_9router_skill");
         assert_eq!(core_canonical_tool("checklist"), "send_checklist");
         assert_eq!(core_canonical_tool("search"), "web_search");
         assert_eq!(core_canonical_tool("persona"), "user_persona");
@@ -4281,6 +4470,7 @@ mod tests {
             original_prompt: "عکس یه بازیگر بفرست".to_string(),
             question: "کدوم بازیگر رو می‌خوای؟".to_string(),
             options: vec!["ترانه علیدوستی".to_string(), "اسکارلت جوهانسون".to_string()],
+            context_summary: String::new(),
             scope: "group".to_string(),
             is_group: true,
             created_at: 1_700_000_000.0,
@@ -4534,33 +4724,13 @@ def run(args, ctx):
         let store = Store::open_memory().unwrap();
         let http = reqwest::Client::new();
         let dummy_cfg = Config {
-            is_bot2: false,
             bot_id: 1,
-            bot_token: String::new(),
             bot_username: "test_bot".to_string(),
             owner_id: 7243980602,
             host_instance_id: "test".to_string(),
             tg_api_base: "https://api.telegram.org".to_string(),
-            tg_api_id: 0,
-            tg_api_hash: String::new(),
-            mtproto_enabled: false,
             max_upload_mb: 50,
-            neon_database_url: String::new(),
-            backup_db_urls: Vec::new(),
-            cf_account_id: String::new(),
-            cf_api_token: String::new(),
-            d1_db_id: String::new(),
-            cf_worker_url: String::new(),
-            github_repo: String::new(),
             github_branch: "main".to_string(),
-            github_pat: String::new(),
-            ai_base_url: String::new(),
-            ai_api_key: String::new(),
-            ai_model: String::new(),
-            bk_ai_base_url: String::new(),
-            bk_ai_api_key: String::new(),
-            bk_ai_model: String::new(),
-            gemini_api_key: String::new(),
             gemini_model: "gemini-3.5-flash-lite".to_string(),
             gemini_fallback_models: crate::config::DEFAULT_GEMINI_FALLBACK_MODELS.to_string(),
             gemini_decision_models: "gemini-decision-2,gemini-decision-1".to_string(),
@@ -4576,6 +4746,7 @@ def run(args, ctx):
             spam_gb_dup_count: 4,
             spam_gb_minutes: 5,
             security_shield: true,
+            ..Config::default()
         };
         let ctr = Arc::new(AtomicUsize::new(0));
         let (msg_out, _, done_flag) = run_core_tool(
@@ -4641,6 +4812,167 @@ def run(args, ctx):
         assert!(fb_dec.needs_multi_message > 0.85);
         assert_eq!(fb_dec.primary_tool, "send_chat_message");
     }
+
+    #[tokio::test]
+    async fn test_core_decision_defaults_off_and_health_display() {
+        let store = Store::open_memory().unwrap();
+        let http = reqwest::Client::new();
+        let cfg = Config::default();
+
+        // Default must be OFF (0 calls to external decision models)
+        assert_eq!(store.get_cfg("core_decision_enabled", "unset"), "off");
+        assert!(core_google_decide(&http, &cfg, &store, "قیمت دلار چنده؟", false, &[]).await.is_none());
+        let health_off = core_health_report_text(&store);
+        assert!(health_off.contains("خاموش ⏸ (off)"));
+
+        // Explicit opt-in enables decision routing (falls back to deterministic heuristic with no Google keys)
+        store.set_cfg("core_decision_enabled", "on");
+        let dec = core_google_decide(&http, &cfg, &store, "قیمت دلار چنده؟", false, &[]).await;
+        assert!(dec.is_some());
+        let health_on = core_health_report_text(&store);
+        assert!(health_on.contains("روشن ✅ (on)"));
+    }
+
+    #[tokio::test]
+    async fn test_req_a_mock_llm_group_memory_isolation_and_ephemeral_reply() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let cap_c = captured.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let cc = cap_c.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 131072];
+                    let mut total = 0usize;
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut buf[total..]).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        total += n;
+                        if header_end.is_none() {
+                            if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n") {
+                                let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr.lines() {
+                                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                                header_end = Some(pos + 4);
+                            }
+                        }
+                        if let Some(he) = header_end {
+                            if total >= he + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        let body = String::from_utf8_lossy(&buf[he..total]).to_string();
+                        cc.lock().unwrap().push(body);
+                    }
+                    let resp_body = r#"{"choices":[{"message":{"content":"{\"final\":\"پاسخ تست\"}"}}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let store = Store::open_memory().unwrap();
+        let http = reqwest::Client::new();
+        let cfg = Config {
+            ai_base_url: format!("http://{}/v1", addr),
+            ai_api_key: "mock-key".to_string(),
+            ai_model: "mock-model".to_string(),
+            bot_username: "Game_iran_amir_bot".to_string(),
+            group_char_limit: 4000,
+            ..Config::default()
+        };
+
+        let group_id = -100123;
+        let user_a = 1001;
+        let user_b = 2002;
+        store.touch_user(user_a, "Ali");
+        store.touch_user(user_b, "Sara");
+        store.save_ai_chat_turn(group_id, user_a, "Ali", "user", "SECRET_A_TURN_991").unwrap();
+        store.save_permanent_memory(user_a, "user", "bio", "SECRET_A_FACT_882", 9).unwrap();
+        store.set_ai_group_rules(group_id, "GROUP_RULE_FORMAL_773", 7243980602).unwrap();
+
+        // User B invokes bot in the same group replying to User A's quoted message
+        let ephemeral = "[پیام ریپلای‌شده از Ali]: QUOTED_ONCE_MSG_664";
+        let out = core_run_agent_live_with_reply(
+            &http,
+            &cfg,
+            &store,
+            None,
+            None,
+            user_b,
+            "group",
+            group_id,
+            "این پیام را خلاصه کن",
+            true,
+            false,
+            false,
+            Some(ephemeral),
+        )
+        .await;
+        assert!(matches!(out, AgentTurnOutcome::Reply(_)));
+
+        let payloads = captured.lock().unwrap().clone();
+        assert!(!payloads.is_empty(), "mock LLM received no requests");
+        let p = &payloads[0];
+        // Zero cross-user leakage from User A's turns or permanent memories
+        assert!(!p.contains("SECRET_A_TURN_991"), "User A turn leaked to User B!");
+        assert!(!p.contains("SECRET_A_FACT_882"), "User A memory leaked to User B!");
+        // Group rules present separately & ephemeral quoted reply present for THIS turn
+        assert!(p.contains("GROUP_RULE_FORMAL_773"), "group rules missing from group prompt");
+        assert!(p.contains("QUOTED_ONCE_MSG_664"), "ephemeral reply ctx missing");
+
+        // Ephemeral replied-to message MUST NOT be saved in DB for User B or User A
+        let hist_b = store.get_ai_chat_history(group_id, user_b, 10);
+        assert!(hist_b.iter().all(|t| !t.content.contains("QUOTED_ONCE_MSG_664")));
+        assert!(store.get_permanent_memories_for_user(user_b, 10).is_empty());
+
+        // Group rules must NOT leak into personal memories
+        let mem_a = store.get_permanent_memories_for_user(user_a, 10);
+        assert!(mem_a.iter().all(|m| !m.fact.contains("GROUP_RULE_FORMAL_773")));
+    }
+
+    #[tokio::test]
+    async fn test_req_b_9router_skill_tools_dispatch() {
+        let store = Store::open_memory().unwrap();
+        let http = reqwest::Client::new();
+        let cfg = Config::default();
+        let ctr = Arc::new(AtomicUsize::new(0));
+
+        let (list_out, _, _) = run_core_tool(
+            &http, &cfg, &store, None, 999, None, 999,
+            "list_9router_skills", &json!({}), false, "list", &ctr,
+        ).await;
+        assert!(list_out.contains("9router-chat"));
+        assert!(list_out.contains("9router-embeddings"));
+        assert!(list_out.contains("9router-video"));
+
+        let (read_out, _, _) = run_core_tool(
+            &http, &cfg, &store, None, 999, None, 999,
+            "read_9router_skill", &json!({"name": "9router"}), false, "9router", &ctr,
+        ).await;
+        assert!(read_out.contains("9Router"));
+        assert!(read_out.contains("[REDACTED_KEY_VAR]"), "non-admin should redact key var hint");
+    }
 }
+
 
 

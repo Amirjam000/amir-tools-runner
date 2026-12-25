@@ -28,6 +28,12 @@ pub struct GameHub {
     dice_last: Arc<Mutex<HashMap<i64, f64>>>,
 }
 
+impl Default for GameHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GameHub {
     pub fn new() -> Self {
         Self {

@@ -148,7 +148,7 @@ pub async fn download_url_and_send(
         anyhow::bail!("HTTP {}", resp.status());
     }
     let fname = sanitize_filename(
-        cur.path_segments().and_then(|s| s.last()).unwrap_or("download.bin"),
+        cur.path_segments().and_then(|mut s| s.next_back()).unwrap_or("download.bin"),
         "download.bin",
     );
     let dest = cfg.tmp_dir().join(format!("{}_{}", &uuid::Uuid::new_v4().simple().to_string()[..8], fname));

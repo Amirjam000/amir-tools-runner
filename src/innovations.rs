@@ -280,10 +280,11 @@ pub async fn fetch_latest_news_text(http: &reqwest::Client, max_items: usize) ->
 
 pub async fn ip_lookup(http: &reqwest::Client, target: &str, is_admin: bool, shield_on: bool) -> String {
     let t = target.trim();
-    if !is_admin && shield_on {
-        if validate_safe_external_url(&format!("http://{}", t), false, true).is_err() {
-            return "🛡 استعلام آی‌پی‌های داخلی مجاز نیست.".to_string();
-        }
+    if !is_admin
+        && shield_on
+        && validate_safe_external_url(&format!("http://{}", t), false, true).is_err()
+    {
+        return "🛡 استعلام آی‌پی‌های داخلی مجاز نیست.".to_string();
     }
     let url = format!("http://ip-api.com/json/{}?lang=fa", urlencoding::encode(t));
     let Ok(r) = http.get(&url).timeout(Duration::from_secs(7)).send().await else {

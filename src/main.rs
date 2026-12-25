@@ -1,25 +1,25 @@
 //! ============================================================================
-//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v9.3.0 EDITION (AGENT CORE v4.3)
+//! 🦀 AMIR TOOLS ULTIMATE BOT — NATIVE RUST v10.0.0-rust EDITION (AGENT CORE v4.3)
 //! ============================================================================
 //! Complete modular native Rust implementation featuring:
 //! - Bot 2 Telegram Bot Premium & Iranian Premium Emojis (`src/premium.rs`: 6 curated Iranian packs +
 //!   auto HTML/caption/button `icon_custom_emoji_id` decoration, `sendMessageDraft` + Stop,
 //!   `setMessageReaction` custom emoji, `sendChecklist`, `sendRichMessage`, `copy_text`, `answerGuestQuery`, `/b2premium`, `/pemoji`)
 //! - Agent Core v4.3: Hardened 4-Tier failover (Primary cooldown, Gemini multi-model fallback, fast-first CF/Keyless),
-//!   Sub-second decision router (Google Gemini Decisions API cascade + deterministic fallback + `/coredecide`),
+//!   Sub-second decision router (default OFF, `/coredecide on|off` + `/corehealth`),
 //!   multi-message sequential delivery (`{"messages": [...]}` / `<<<MSG>>>` / `send_chat_message`),
 //!   full access to ALL 33 built-in bot tools + all persisted `forged_<name>` tools,
 //!   guaranteed autonomous self-forging (`/addtool` + Layer-0 `audit_capability_safety`
 //!   + Anti-Refusal Critic Gate + 4-layer AST env-wiped sandbox + `/tools`),
-//!   Telegram HTML sanitizer (`format_llm_to_telegram_html` fixing `<h>`/`<h1>`/`<p>`/`<br>`),
-//!   interactive clarification (`clarify` full-width buttons + Cancel + auto-resume),
-//!   live cancelable status card (`🚀 Amir Tools · Agent`), adaptive fast-path,
-//!   per-user AI personas (/persona), episodic memory (/memory), deep multi-source research (/deep),
-//!   instant URL/text summarizer (/tldr), one-tap routines (/routine),
-//!   per-tool circuit breaker + 20s TTL cache + /corehealth telemetry
-//! - Real bundled SQLite (WAL) + multi-DB Neon Serverless HTTPS failover + D1
+//!     Telegram HTML sanitizer (`format_llm_to_telegram_html` fixing `<h>`/`<h1>`/`<p>`/`<br>`),
+//!     interactive clarification (`clarify` full-width buttons + Cancel + auto-resume),
+//!     live cancelable status card (`🚀 Amir Tools · Agent`), adaptive fast-path,
+//!     per-user AI personas (/persona), episodic memory (/memory), deep multi-source research (/deep),
+//!     instant URL/text summarizer (/tldr), one-tap routines (/routine),
+//!     per-tool circuit breaker + 20s TTL cache + /corehealth telemetry
+//! - Real bundled SQLite (WAL) + multi-DB Postgres/Neon TLS+HTTPS failover + D1
 //! - Dual-instance isolation (Bot 1 `@Game_iran_amir_bot` / Bot 2 `@Amirtools_app`)
-//! - Cluster leader lease election, heartbeat & graceful SIGTERM release
+//! - Atomic CAS cluster leader lease election, heartbeat & graceful SIGTERM/SIGINT release
 //! - Automatic temporary Ghost-Ban anti-spam shield (DB-persisted, auto-expiry)
 //! - Minimalist Multi-Era Persian Heritage 3D price banners across all 8 Iranian historical eras (1536x1024 RGB PNG)
 //! - Native MTProto (`grammers-client`) direct >50MB up to 2GB file uploads for both bots
@@ -27,29 +27,19 @@
 //!   Bill Splitter, Loan Calculator, Focus/Pomodoro Timer, Unit/Date/Math/QR
 //! - Full Group Management v2 (caption-aware locks, warns, filters, purge)
 //! - Multiplayer/solo games, anonymous chat, feedbacks, inline mode, admin panel & `/sh`
+//!
 //! ============================================================================
 
-mod admin;
-mod ai;
-mod banner_art;
-mod banner_atlas_meta;
-mod cloud_db;
-mod config;
-mod db;
-mod games;
-mod group;
-mod innovations;
-mod market;
-mod mtproto;
-mod premium;
-mod security;
-mod spam;
-mod tg;
-mod web_tools;
+use amir_tools_bot::{
+    accel_server, admin, agy_image, ai, cloud_db, config, daemons, db, games, group, group_v2,
+    guest_inline, innovations, market, muse_media, premium, router_cb, router_cmd, router_media,
+    security, spam, state_machine, tg, ui_hubs, web_tools,
+};
 
 use anyhow::Result;
-use cloud_db::CloudDb;
+use cloud_db::{CloudDb, LogQueue};
 use config::Config;
+use daemons::DaemonContext;
 use db::Store;
 use games::GameHub;
 use serde_json::json;
@@ -57,10 +47,43 @@ use spam::{SpamConfig, SpamGuard};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tg::{
-    html_escape, text_addresses_bot, truncate_str, CallbackQuery, GuestMessage, InlineBtn,
-    InlineQuery, Keyboard, Message, TgClient, EFFECT_FIRE, EFFECT_HEART, EFFECT_PARTY,
+    html_escape, is_message_addressed_to_bot, truncate_str, CallbackQuery,
+    InlineBtn, InlineQuery, Keyboard, Message, TgClient, EFFECT_FIRE, EFFECT_HEART, EFFECT_PARTY,
 };
 use tokio::sync::Semaphore;
+
+fn extract_ephemeral_reply_context(msg: &Message) -> Option<String> {
+    let rep = msg.reply_to_message.as_ref()?;
+    let txt = rep.body().trim();
+    if txt.is_empty() {
+        return None;
+    }
+    let sender = rep
+        .from
+        .as_ref()
+        .map(|u| {
+            let full = match u.last_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(ln) => format!("{} {}", u.first_name.trim(), ln),
+                None => u.first_name.trim().to_string(),
+            };
+            if !full.is_empty() {
+                full
+            } else {
+                u.username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("کاربر")
+                    .to_string()
+            }
+        })
+        .unwrap_or_else(|| "کاربر".to_string());
+    Some(format!(
+        "[پیام ریپلای‌شده از {}]: {}",
+        sender,
+        truncate_str(txt, 800)
+    ))
+}
 
 #[derive(Clone)]
 pub struct App {
@@ -96,8 +119,36 @@ fn main_menu_kb(is_admin: bool) -> Keyboard {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--accel-server") {
+        let sock_path = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "/tmp/amir_accel.sock".to_string());
+        security::register_env_secrets();
+        let cfg = Config::load().unwrap_or_else(|_| {
+            let mut c = Config::default();
+            if let Ok(u) = std::env::var("BOT_USERNAME") { c.bot_username = u; }
+            if let Ok(o) = std::env::var("OWNER_ID").and_then(|s| s.parse::<i64>().map_err(|_| std::env::VarError::NotPresent)) {
+                c.owner_id = o;
+            }
+            if let Ok(b) = std::env::var("MUSE_API_BASE").or_else(|_| std::env::var("MUSE2API_URL")) {
+                c.muse_api_base = b;
+            }
+            if let Ok(k) = std::env::var("MUSE_API_KEY").or_else(|_| std::env::var("MUSE2API_KEY")) {
+                c.muse_api_key = k;
+            }
+            c
+        });
+        let store = Store::open_memory()?;
+        return accel_server::run_unix_server(&sock_path, cfg, store).await;
+    }
+
     let cfg = Config::load()?;
     let store = Store::open(&cfg.db_path, cfg.is_bot2)?;
+    let (cfg_sync_tx, cfg_sync_rx) = tokio::sync::mpsc::unbounded_channel();
+    store.set_cfg_sync_sender(cfg_sync_tx);
+
     let tg = TgClient::new_with_mtproto(
         &cfg.tg_api_base,
         &cfg.bot_token,
@@ -107,6 +158,7 @@ async fn main() -> Result<()> {
     )?
     .with_bot2(cfg.is_bot2);
     let cloud = CloudDb::new(cfg.clone());
+    let log_queue = Arc::new(LogQueue::new(&cfg));
     let spam = SpamGuard::new();
     let spam_defaults = SpamConfig {
         enabled: cfg.spam_gb_enabled,
@@ -127,7 +179,7 @@ async fn main() -> Result<()> {
     });
 
     println!(
-        "🦀 Amir Tools Rust v9.3.0 (Core v4.3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
+        "🦀 Amir Tools Rust v10.0.0-rust (Core v4.3) starting ({} | DB: {} | MTProto >50MB: {} [max {} MB])",
         if cfg.is_bot2 { "Bot 2 Premium" } else { "Bot 1" },
         cfg.db_path.display(),
         if cfg.mtproto_enabled { "ON" } else { "OFF" },
@@ -144,85 +196,64 @@ async fn main() -> Result<()> {
     let _ = app.cloud.heartbeat_and_election().await;
     app.tg.remove_webhook().await;
 
-    // Bot 2 Telegram Bot Premium & Iranian Premium Emojis initialization
-    if cfg.is_bot2 {
-        premium::init_bot2_mode(true, &app.store);
+    // Bot API 10.x settings on BOTH bots; Premium Iranian emojis remain Bot 2 only
+    {
         let a_pe = app.clone();
+        let is_b2 = cfg.is_bot2;
+        if is_b2 {
+            premium::init_bot2_mode(true, &app.store);
+        }
         tokio::spawn(async move {
-            let loaded = premium::pe_load_all(&a_pe.tg, &a_pe.store).await;
+            let loaded = if is_b2 {
+                premium::pe_load_all(&a_pe.tg, &a_pe.store).await
+            } else {
+                0
+            };
             let supports_guest = a_pe.store.get_cfg("bot2_ai_guest", "on") != "off";
             let rep = a_pe.tg.apply_bot2_settings(supports_guest).await;
             println!(
-                "✨ Bot 2 Premium ready: {} premium/Iranian emojis loaded | settings: {}",
-                loaded, rep
+                "✨ Bot API 10.x ready ({} | premium emojis: {} | settings: {})",
+                if is_b2 { "Bot 2" } else { "Bot 1" },
+                loaded,
+                rep
             );
         });
     }
 
-    // Daemon 1: Cluster heartbeat & leader lease election
-    {
-        let a = app.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(20)).await;
-                let _ = a.cloud.heartbeat_and_election().await;
-            }
-        });
-    }
+    // Spawn all 19 background daemons with cooperative shutdown
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let daemon_handles = daemons::spawn_all_daemons(
+        DaemonContext {
+            tg: app.tg.clone(),
+            cfg: app.cfg.clone(),
+            store: app.store.clone(),
+            cloud: app.cloud.clone(),
+            log_queue: log_queue.clone(),
+        },
+        cfg_sync_rx,
+        shutdown_rx.clone(),
+        shutdown_tx.clone(),
+    );
 
-    // Daemon 2: Neon sync (Bot 1 only!)
-    if !cfg.is_bot2 {
-        let a = app.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            loop {
-                if a.cloud.am_i_leader() {
-                    let _ = a.cloud.sync_local_to_neon(&a.store).await;
-                }
-                tokio::time::sleep(Duration::from_secs(60)).await;
-            }
-        });
-    }
-
-    // Daemon 3: Periodic maintenance (temp ghost-ban expiry, reminders/focus, leader price alerts, WAL checkpoint)
+    // Unified SIGINT + Unix SIGTERM graceful shutdown trigger
     {
-        let a = app.clone();
+        let stx = shutdown_tx.clone();
         tokio::spawn(async move {
-            let mut tick = 0u64;
-            loop {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                tick += 1;
-                a.store.cleanup_expired_temp_ghost_bans();
-                if a.cloud.am_i_leader() {
-                    for rm in a.store.take_due_reminders() {
-                        let _ = a
-                            .tg
-                            .send_html(
-                                rm.chat_id,
-                                &format!("⏰ <b>یادآور / تایمر تمرکز:</b>\n\n🔔 {}", html_escape(&rm.note)),
-                                None,
-                                None,
-                            )
-                            .await;
-                    }
-                    if !a.cfg.is_bot2 && tick % 4 == 0 {
-                        let _ = market::check_and_fire_price_alerts(&a.tg, &a.store).await;
-                    }
-                }
-                if tick % 10 == 0 {
-                    a.store.checkpoint_wal();
+            #[cfg(unix)]
+            {
+                let mut sigterm =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        .expect("failed to register SIGTERM handler");
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
                 }
             }
-        });
-    }
-
-    // Graceful lease release on Ctrl-C
-    {
-        let cloud_rel = app.cloud.clone();
-        tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            cloud_rel.release_leadership().await;
-            std::process::exit(0);
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+            let _ = stx.send(true);
         });
     }
 
@@ -230,11 +261,21 @@ async fn main() -> Result<()> {
     let mut offset = 0i64;
 
     loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
         if !app.cloud.am_i_leader() {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+                _ = shutdown_rx.changed() => break,
+            }
             continue;
         }
-        match app.tg.get_updates(offset, 25).await {
+        let poll_res = tokio::select! {
+            r = app.tg.get_updates(offset, 25) => r,
+            _ = shutdown_rx.changed() => break,
+        };
+        match poll_res {
             Ok(updates) => {
                 for upd in updates {
                     offset = offset.max(upd.update_id + 1);
@@ -251,13 +292,38 @@ async fn main() -> Result<()> {
                                 ai::cancel_active_run_by_id(&rid);
                             }
                         } else if let Some(gm) = upd.guest_message {
-                            handle_guest_message(&a, gm).await;
+                            guest_inline::handle_guest_message_v2(&a.tg, &a.cfg, &a.store, gm).await;
                         } else if let Some(msg) = upd.message {
                             handle_message(&a, msg).await;
+                        } else if let Some(emsg) = upd.edited_message {
+                            if emsg.chat.id < 0 && emsg.from.as_ref().is_some_and(|u| !u.is_bot) {
+                                // Apply group moderation locks to edited messages (zero passive AI ingestion).
+                                let _ = group_v2::enforce_group_v2(&a.tg, &a.store, &emsg, a.cfg.owner_id, true).await;
+                            }
+                        } else if let Some(cp) = upd.channel_post.or(upd.edited_channel_post) {
+                            let _ = cp.chat.id;
                         } else if let Some(cb) = upd.callback_query {
                             handle_callback(&a, cb).await;
                         } else if let Some(iq) = upd.inline_query {
                             handle_inline_query(&a, iq).await;
+                        } else if let Some(cir) = upd.chosen_inline_result {
+                            guest_inline::handle_chosen_inline(&a.tg, &a.cfg, &a.store, cir).await;
+                        } else if let Some(mcm) = upd.my_chat_member {
+                            if let Some(cid) = mcm.get("chat").and_then(|c| c.get("id")).and_then(|v| v.as_i64()) {
+                                let title = mcm.get("chat").and_then(|c| c.get("title")).and_then(|v| v.as_str()).unwrap_or("");
+                                let status = mcm.get("new_chat_member").and_then(|m| m.get("status")).and_then(|v| v.as_str()).unwrap_or("");
+                                let active = matches!(status, "member" | "administrator" | "creator");
+                                if cid < 0 {
+                                    a.store.upsert_group_meta_only(cid, title, "", 0, if active { 1 } else { 0 }, 0, 1, now_secs());
+                                }
+                            }
+                        } else if upd.chat_join_request.is_some()
+                            || upd.poll.is_some()
+                            || upd.poll_answer.is_some()
+                            || upd.widget_query.is_some()
+                            || upd.shared_widget_query.is_some()
+                        {
+                            // Acknowledged update types wired cleanly.
                         }
                     });
                 }
@@ -266,62 +332,27 @@ async fn main() -> Result<()> {
                 let es = e.to_string();
                 if es.contains("409") || es.to_lowercase().contains("conflict") {
                     let _ = app.cloud.heartbeat_and_election().await;
-                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(8)) => {}
+                        _ = shutdown_rx.changed() => break,
+                    }
                 } else {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                        _ = shutdown_rx.changed() => break,
+                    }
                 }
             }
         }
     }
-}
 
-async fn handle_guest_message(app: &App, gm: GuestMessage) {
-    if !app.cfg.is_bot2 || app.store.get_cfg("bot2_ai_guest", "on") == "off" {
-        return;
-    }
-    let Some(qid) = gm.guest_query_id.as_deref().filter(|s| !s.trim().is_empty()) else {
-        return;
-    };
-    let uid = gm.from.as_ref().map(|u| u.id).unwrap_or(0);
-    if uid > 0
-        && (app.store.is_banned(uid, app.cfg.owner_id)
-            || app.store.is_ghost_banned(uid, app.cfg.owner_id))
-    {
-        return;
-    }
-    let raw_txt = gm
-        .text
-        .as_deref()
-        .or(gm.caption.as_deref())
-        .unwrap_or("")
-        .trim();
-    let reply_ctx = gm
-        .reply_to_message
-        .as_ref()
-        .map(|r| r.body().trim())
-        .filter(|s| !s.is_empty());
-    let prompt = match (reply_ctx, raw_txt.is_empty()) {
-        (Some(rc), false) => format!("{}\n\n[پیام ریپلای‌شده]: {}", raw_txt, truncate_str(rc, 600)),
-        (Some(rc), true) => format!("این پیام را توضیح یا پاسخ بده:\n{}", truncate_str(rc, 800)),
-        (None, false) => raw_txt.to_string(),
-        (None, true) => "سلام! چطور می‌تونم کمکت کنم؟".to_string(),
-    };
-    let is_bot_admin = uid > 0 && app.store.is_admin_user(uid, app.cfg.owner_id);
-    let ans = ai::core_run_agent_v3(
-        &app.tg.http,
-        &app.cfg,
-        &app.store,
-        uid,
-        "guest",
-        uid,
-        &prompt,
-        true,
-        is_bot_admin,
-        false,
-    )
-    .await;
-    let ok = app.tg.answer_guest_query(qid, &ans).await.is_ok();
-    premium::b2_record_guest(ok);
+    // Graceful shutdown: stop supervised daemons (including Bot 2 child), release lease on Neon+D1.
+    let _ = shutdown_tx.send(true);
+    daemon_handles.join_all(Duration::from_secs(5)).await;
+    app.cloud.release_leadership().await;
+    app.store.checkpoint_wal();
+    println!("🛑 Amir Tools Rust v10.0.0-rust shut down cleanly.");
+    Ok(())
 }
 
 async fn handle_inline_query(app: &App, iq: InlineQuery) {
@@ -333,58 +364,20 @@ async fn handle_inline_query(app: &App, iq: InlineQuery) {
     }
     let snap = market::fetch_market_snapshot(&app.tg.http).await;
     let q = iq.query.trim();
-    let mut results = Vec::new();
-    let b_link = format!("<a href=\"https://t.me/{}\">@{}</a>", html_escape(&app.cfg.bot_username), html_escape(&app.cfg.bot_username));
-
-    if let Some(sym) = market::parse_coin_alias(q) {
-        let pu = if matches!(sym, "USD" | "USDT") { 1.0 } else { snap.coins_usd.get(sym).copied().unwrap_or(0.0) };
-        let pi = match sym {
-            "USD" => snap.usd_free_irt,
-            "USDT" => snap.usdt_irt,
-            "GOLD18" => snap.gold18_irt,
-            _ => snap.coins_irt.get(sym).copied().unwrap_or(pu * snap.usdt_irt),
-        };
-        let txt = format!(
-            "🪙 <b>{} ({})</b>\n💰 <code>{}</code> تومان\n💵 <code>${}</code>\n\n⚡️ {}",
-            html_escape(market::coin_persian_name(sym)), sym, market::fmt_num(pi), market::fmt_num(pu), b_link
-        );
-        results.push(json!({
-            "type": "article",
-            "id": format!("coin_{}", sym),
-            "title": format!("{}: {} تومان", market::coin_persian_name(sym), market::fmt_num(pi)),
-            "description": format!("${}", market::fmt_num(pu)),
-            "input_message_content": { "message_text": txt, "parse_mode": "HTML" }
-        }));
-    }
-
-    // Separate free-market USD and Tether clearly
-    results.push(json!({
-        "type": "article",
-        "id": "usd_free",
-        "title": format!("💵 دلار آزاد: {} تومان", market::fmt_num(snap.usd_free_irt)),
-        "description": format!("تتر: {} تومان", market::fmt_num(snap.usdt_irt)),
-        "input_message_content": {
-            "message_text": format!(
-                "💵 <b>دلار آزاد تهران:</b> <code>{}</code> تومان\n💲 <b>تتر (USDT):</b> <code>{}</code> تومان\n\n⚡️ {}",
-                market::fmt_num(snap.usd_free_irt), market::fmt_num(snap.usdt_irt), b_link
-            ),
-            "parse_mode": "HTML"
-        }
-    }));
-
-    if !q.is_empty() {
-        let qe = html_escape(q);
-        results.push(json!({
-            "type": "article",
-            "id": "ask_ai",
-            "title": format!("🤖 پرسش از دستیار: {}", truncate_str(q, 35)),
-            "input_message_content": {
-                "message_text": format!("💬 «{}»\n\n⚡️ {}", qe, b_link),
-                "parse_mode": "HTML"
+    let mut results = guest_inline::build_smart_inline_results(&app.cfg, &app.store, iq.from.id, q, &snap);
+    if results.len() < 15 {
+        if let Some(extra) = ui_hubs::build_inline_results(&app.store, &app.cfg.bot_username, iq.from.id, q).as_array() {
+            for item in extra {
+                if results.len() >= 15 {
+                    break;
+                }
+                let id_s = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if !results.iter().any(|r| r.get("id").and_then(|v| v.as_str()) == Some(id_s)) {
+                    results.push(item.clone());
+                }
             }
-        }));
+        }
     }
-
     app.tg.answer_inline(&iq.id, json!(results), 5).await;
 }
 
@@ -400,8 +393,8 @@ async fn send_ai_html_parts(
     }
     let formatted = ai::format_llm_to_telegram_html(raw_reply);
     let parts = ai::split_ai_reply_parts(&formatted);
-    let copy_on = app.cfg.is_bot2 && app.store.get_cfg("bot2_ai_copy", "on") != "off";
-    let rich_on = app.cfg.is_bot2 && app.store.get_cfg("bot2_rich", "on") != "off";
+    let copy_on = app.store.get_cfg("bot2_ai_copy", "on") != "off";
+    let rich_on = app.store.get_cfg("bot2_rich", "on") != "off";
     let total_parts = parts.len();
     for (idx, part) in parts.into_iter().enumerate() {
         if part.trim().is_empty() {
@@ -413,7 +406,7 @@ async fn send_ai_html_parts(
         }
         let rep = if idx == 0 { reply_to } else { None };
         let kb = if idx + 1 == total_parts {
-            premium::b2ai_attach_copy_btn(&formatted, None, app.cfg.is_bot2, copy_on)
+            premium::b2ai_attach_copy_btn(&formatted, None, true, copy_on)
         } else {
             None
         };
@@ -479,6 +472,15 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
         app.tg.answer_cb(&cb.id, Some("🚫 حساب شما مسدود است."), true).await;
         return;
     }
+    // Live inline AI callbacks (inl_go:, inl_regen:, inl_short:, inl_more:) have inline_message_id and no cb.message.
+    if let Some(ref imid) = cb.inline_message_id {
+        if guest_inline::handle_inline_callback(&app.tg, &app.cfg, &app.store, &cb.id, imid, uid, &data).await {
+            return;
+        }
+        app.tg.answer_cb(&cb.id, None, false).await;
+        return;
+    }
+
     let Some(ref msg) = cb.message else {
         app.tg.answer_cb(&cb.id, None, false).await;
         return;
@@ -487,6 +489,12 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
     let msg_id = msg.message_id;
 
     if admin::handle_admin_callback(&app.tg, &app.cfg, &app.store, &app.cloud, &app.spam, &cb.id, chat_id, msg_id, uid, &data).await {
+        return;
+    }
+    if premium::handle_pemoji_callback(&app.tg, &app.store, &cb.id, chat_id, msg_id, &data).await {
+        return;
+    }
+    if group_v2::handle_gm2_callback(&app.tg, &app.store, app.cfg.owner_id, &cb.id, chat_id, msg_id, uid, &data).await {
         return;
     }
 
@@ -786,7 +794,22 @@ async fn handle_callback(app: &App, cb: CallbackQuery) {
         "ui_help" => {
             let _ = app.tg.send_html(chat_id, help_text(), Some(msg_id), None).await;
         }
-        _ => {}
+        _ => {
+            let _ = router_cb::handle_extended_callback(
+                &app.tg,
+                &app.cfg,
+                &app.store,
+                &app.cloud,
+                &app.spam,
+                &app.games,
+                &cb.id,
+                chat_id,
+                msg_id,
+                uid,
+                &data,
+            )
+            .await;
+        }
     }
 }
 
@@ -874,21 +897,59 @@ async fn handle_message(app: &App, msg: Message) {
         return;
     }
 
+    let is_bot_admin = app.store.is_admin_user(uid, app.cfg.owner_id);
+
+    // 3.1 Global maintenance mode (`status_bot == "off"` blocks non-admins)
+    if !is_bot_admin && app.store.get_cfg("status_bot", "on") == "off" {
+        if is_private {
+            let _ = app
+                .tg
+                .send_html(chat_id, "🛠 ربات موقتاً در حال بروزرسانی و نگهداری است. لطفاً کمی بعد دوباره تلاش کنید.", Some(msg.message_id), None)
+                .await;
+        }
+        return;
+    }
+
+    // 3.2 Group join / leave service events
+    if !is_private {
+        if msg.new_chat_members.is_some() {
+            group_v2::handle_new_chat_members(&app.tg, &app.store, &msg, app.cfg.owner_id, app.cfg.bot_id).await;
+            return;
+        }
+        if msg.left_chat_member.is_some() {
+            group_v2::handle_left_chat_member(&app.tg, &app.store, &msg).await;
+            return;
+        }
+    }
+
     app.store.touch_user(uid, uname);
     if app.cfg.is_bot2 && is_private {
         premium::b2_note_private_thread(chat_id, msg.message_thread_id, msg.is_topic_message.unwrap_or(false));
     }
     if !is_private {
         app.store.track_group_message(chat_id, uid, msg.message_id);
-        if group::enforce_group_locks(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
+        if group_v2::enforce_group_v2(&app.tg, &app.store, &msg, app.cfg.owner_id, false).await {
+            return;
+        }
+        if group_v2::handle_gm2_command(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
             return;
         }
         if group::handle_group_admin_text(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
             return;
         }
+    } else if group_v2::handle_gm2_command(&app.tg, &app.store, &msg, app.cfg.owner_id).await {
+        return;
     }
 
-    // 4. Anonymous message reply state
+    // 3.5 Unified media message router (`h_media`) + all 85 interactive FSM states
+    if router_media::handle_media_message(&app.tg, &app.cfg, &app.store, &msg, uid, chat_id, is_private).await {
+        return;
+    }
+    if state_machine::handle_fsm_text(&app.tg, &app.cfg, &app.store, &msg, uid, chat_id, uname, &body, is_bot_admin).await {
+        return;
+    }
+
+    // 4. Interactive states (anon, appeal, broadcast, find-user, feedback reply, admin creds)
     if let Some((st, data)) = app.store.get_state(uid) {
         if st == "waiting_anon" && !body.starts_with('/') {
             app.store.set_state(uid, None, "");
@@ -898,9 +959,90 @@ async fn handle_message(app: &App, msg: Message) {
             }
             return;
         }
+        if st == "waiting_appeal" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let aid = app.store.add_appeal(uid, uname, &body);
+            let _ = app.tg.send_html(chat_id, &format!("✅ درخواست رفع مسدودیت شما (#{}) ثبت شد.", aid), Some(msg.message_id), None).await;
+            return;
+        }
+        if is_bot_admin && st == "waiting_adm_broadcast" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let groups_only = data == "groups";
+            let (ok, fail) = admin::broadcast_to_users(&app.tg, &app.store, &body, groups_only).await;
+            let _ = app.tg.send_html(chat_id, &format!("📣 ارسال همگانی پایان یافت: ✅ {} | ⚠️ {}", ok, fail), Some(msg.message_id), None).await;
+            return;
+        }
+        if is_bot_admin && st == "waiting_adm_find_user" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let q = body.trim();
+            let tuid = q.parse::<i64>().ok().or_else(|| app.store.lookup_uid_by_username(q));
+            if let Some(tid) = tuid {
+                let info = match app.store.get_user(tid) {
+                    Some(u) => format!(
+                        "👤 <b>اطلاعات کاربر</b>\n• ID: <code>{}</code>\n• یوزرنیم: @{}\n• امتیاز: <b>{}</b>\n• VIP: <b>{}</b>\n• مسدود: <b>{}</b>",
+                        u.id, html_escape(&u.username), u.score,
+                        if app.store.is_vip(u.id) { "بله" } else { "خیر" },
+                        if app.store.is_banned(u.id, app.cfg.owner_id) { "بله" } else { "خیر" }
+                    ),
+                    None => format!("کاربر <code>{}</code> در دیتابیس یافت نشد.", tid),
+                };
+                let _ = app.tg.send_html(chat_id, &info, Some(msg.message_id), None).await;
+            } else {
+                let _ = app.tg.send_html(chat_id, "⚠️ کاربر یافت نشد.", Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        if is_bot_admin && st.starts_with("replying_feedback_") && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            if let Ok(fb_id) = st["replying_feedback_".len()..].parse::<i64>() {
+                app.store.mark_feedback_replied(fb_id, &body);
+                let _ = app.tg.send_html(chat_id, &format!("✅ پاسخ بازخورد #{} ثبت شد.", fb_id), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        if is_bot_admin && st == "adm_agy_wait_apikey" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let key = body.trim().to_string();
+            security::register_secret(&key);
+            app.store.set_cfg("agy_api_key", &key);
+            app.store.set_cfg("agy_auth_mode", "apikey");
+            agy_image::clear_cooldown();
+            app.tg.delete(chat_id, msg.message_id).await;
+            let (txt, kb) = agy_image::build_adm_agy_panel_view(&app.store);
+            let _ = app
+                .tg
+                .send_html(chat_id, &format!("✅ کلید Antigravity CLI ذخیره و پیام حاوی کلید حذف شد.\n\n{}", txt), None, Some(kb))
+                .await;
+            return;
+        }
+        if is_bot_admin && st == "adm_muse_wait_url" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let url = body.trim().trim_end_matches('/').to_string();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                let _ = app.tg.send_html(chat_id, "⚠️ آدرس باید با <code>http://</code> یا <code>https://</code> شروع شود.", Some(msg.message_id), None).await;
+                return;
+            }
+            app.store.set_cfg("muse_api_base", &url);
+            muse_media::clear_cooldown();
+            let (txt, kb) = muse_media::build_adm_muse_panel_view(&app.cfg, &app.store);
+            let _ = app.tg.send_html(chat_id, &format!("✅ آدرس درگاه Muse2API ذخیره شد.\n\n{}", txt), None, Some(kb)).await;
+            return;
+        }
+        if is_bot_admin && st == "adm_muse_wait_key" && !body.starts_with('/') {
+            app.store.set_state(uid, None, "");
+            let key = body.trim().to_string();
+            security::register_secret(&key);
+            app.store.set_cfg("muse_api_key", &key);
+            muse_media::clear_cooldown();
+            app.tg.delete(chat_id, msg.message_id).await;
+            let (txt, kb) = muse_media::build_adm_muse_panel_view(&app.cfg, &app.store);
+            let _ = app
+                .tg
+                .send_html(chat_id, &format!("✅ کلید Muse2API ذخیره و پیام حاوی کلید حذف شد.\n\n{}", txt), None, Some(kb))
+                .await;
+            return;
+        }
     }
-
-    let is_bot_admin = app.store.is_admin_user(uid, app.cfg.owner_id);
 
     // 4.5 Custom text reply to a pending clarification card -> consume & resume agent
     if !body.is_empty() && !body.starts_with('/') {
@@ -942,11 +1084,32 @@ async fn handle_message(app: &App, msg: Message) {
                     return;
                 }
             }
+            if args.starts_with("inl_") || args.starts_with("gst_") {
+                if let Some(sess) = guest_inline::get_session(args.trim()) {
+                    let intro = format!(
+                        "🔄 <b>ادامه گفتگو از حالت {}:</b>\n\n💬 <b>پرسش:</b> {}\n\n{}\n\n<i>می‌توانید ادامه سوال خود را همین‌جا بنویسید.</i>",
+                        if args.starts_with("gst_") { "مهمان" } else { "اینلاین" },
+                        html_escape(&truncate_str(&sess.query, 400)),
+                        if sess.last_answer.is_empty() {
+                            "<i>(پاسخ قبلی هنوز ذخیره نشده است)</i>".to_string()
+                        } else {
+                            ai::format_llm_to_telegram_html(&sess.last_answer)
+                        }
+                    );
+                    let _ = app.tg.send_html(chat_id, &intro, Some(msg.message_id), None).await;
+                    return;
+                }
+            }
+            if args == "img" {
+                app.store.set_state(uid, Some("waiting_ai_image"), "");
+                let _ = app.tg.send_html(chat_id, "🎨 توضیح تصویر مورد نظرتان را بنویسید (/cancel لغو):", Some(msg.message_id), None).await;
+                return;
+            }
             let _ = app
                 .tg
                 .send_html_full(
                     chat_id,
-                    "سلام! به <b>Amir Tools (نسخه Rust v9.2.0 — هسته هوشمند نسل ۴.۲)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
+                    "سلام! به <b>Amir Tools (نسخه v10.0.0-hybrid — هسته هوشمند + شتاب‌دهنده Rust)</b> خوش آمدید.\nاز منوی زیر یا دستورات سریع استفاده کنید.",
                     Some(msg.message_id),
                     Some(main_menu_kb(is_bot_admin)),
                     Some(EFFECT_PARTY),
@@ -1307,7 +1470,8 @@ async fn handle_message(app: &App, msg: Message) {
         "/agent" | "/hermes" if !args.is_empty() => {
             let is_grp_adm = if is_private { false } else { app.tg.is_admin(chat_id, uid).await };
             let scope = if is_private { "pv" } else { "group" };
-            match ai::core_run_agent_live(
+            let reply_ctx = extract_ephemeral_reply_context(&msg);
+            match ai::core_run_agent_live_with_reply(
                 &app.tg.http,
                 &app.cfg,
                 &app.store,
@@ -1320,6 +1484,7 @@ async fn handle_message(app: &App, msg: Message) {
                 !is_private,
                 is_bot_admin,
                 is_grp_adm,
+                reply_ctx.as_deref(),
             )
             .await
             {
@@ -1327,6 +1492,65 @@ async fn handle_message(app: &App, msg: Message) {
                     send_ai_html_parts(app, chat_id, &ans, Some(msg.message_id), Some(EFFECT_FIRE)).await;
                 }
                 ai::AgentTurnOutcome::Clarified | ai::AgentTurnOutcome::Cancelled => {}
+            }
+            return;
+        }
+        "/img" | "/draw" if !args.is_empty() => {
+            app.tg.send_action(chat_id, "upload_photo").await;
+            match agy_image::generate_image_bytes(&app.tg.http, &app.cfg, &app.store, &args, "1:1", None).await {
+                Ok((bytes, _)) => {
+                    let tmp = app.cfg.tmp_dir().join(format!("img_{}.png", uuid::Uuid::new_v4()));
+                    let _ = std::fs::create_dir_all(app.cfg.tmp_dir());
+                    if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                        let _ = app
+                            .tg
+                            .send_file(
+                                chat_id,
+                                "sendPhoto",
+                                "photo",
+                                &tmp,
+                                "image.png",
+                                &format!("🎨 <b>{}</b>", html_escape(&truncate_str(args.trim(), 200))),
+                                Some(msg.message_id),
+                                None,
+                            )
+                            .await;
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = app.tg.send_html(chat_id, &format!("⚠️ {}", html_escape(&security::scrub_secrets_text(&e))), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/vid" | "/video" if !args.is_empty() => {
+            app.tg.send_action(chat_id, "upload_video").await;
+            let dur = app.store.get_cfg("muse_video_duration", "6").parse::<i64>().unwrap_or(6);
+            match muse_media::generate_video_muse(&app.tg.http, &app.cfg, &app.store, &args, dur, "16:9", None, None).await {
+                Ok(bytes) => {
+                    let tmp = app.cfg.tmp_dir().join(format!("vid_{}.mp4", uuid::Uuid::new_v4()));
+                    let _ = std::fs::create_dir_all(app.cfg.tmp_dir());
+                    if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+                        let _ = app
+                            .tg
+                            .send_file(
+                                chat_id,
+                                "sendVideo",
+                                "video",
+                                &tmp,
+                                "video.mp4",
+                                &format!("🎬 <b>{}</b>", html_escape(&truncate_str(args.trim(), 200))),
+                                Some(msg.message_id),
+                                None,
+                            )
+                            .await;
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = app.tg.send_html(chat_id, &format!("⚠️ {}", html_escape(&security::scrub_secrets_text(&e))), Some(msg.message_id), None).await;
+                }
             }
             return;
         }
@@ -1451,7 +1675,34 @@ async fn handle_message(app: &App, msg: Message) {
             return;
         }
         "/coredecide" if is_bot_admin => {
-            let sample_q = if args.trim().is_empty() { "قیمت دلار چنده؟" } else { args.trim() };
+            let arg_trim = args.trim();
+            if arg_trim.eq_ignore_ascii_case("on") {
+                app.store.set_cfg("core_decision_enabled", "on");
+                let _ = app
+                    .tg
+                    .send_html(
+                        chat_id,
+                        "✅ موتور تصمیم‌گیری هسته <b>روشن</b> شد (<code>core_decision_enabled = on</code>).",
+                        Some(msg.message_id),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+            if arg_trim.eq_ignore_ascii_case("off") {
+                app.store.set_cfg("core_decision_enabled", "off");
+                let _ = app
+                    .tg
+                    .send_html(
+                        chat_id,
+                        "⏸ موتور تصمیم‌گیری هسته <b>خاموش</b> شد (<code>core_decision_enabled = off</code>).",
+                        Some(msg.message_id),
+                        None,
+                    )
+                    .await;
+                return;
+            }
+            let sample_q = if arg_trim.is_empty() { "قیمت دلار چنده؟" } else { arg_trim };
             let forged_list = app.store.list_forged_tools();
             if let Some(d) = ai::core_google_decide(&app.tg.http, &app.cfg, &app.store, sample_q, true, &forged_list).await {
                 let top_r: String = d
@@ -1487,7 +1738,15 @@ async fn handle_message(app: &App, msg: Message) {
                 );
                 let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
             } else {
-                let _ = app.tg.send_html(chat_id, "❌ موتور تصمیم‌گیری غیرفعال است.", Some(msg.message_id), None).await;
+                let _ = app
+                    .tg
+                    .send_html(
+                        chat_id,
+                        "⏸ موتور تصمیم‌گیری خاموش است (<code>core_decision_enabled = off</code>).\nبرای فعال‌سازی: <code>/coredecide on</code>",
+                        Some(msg.message_id),
+                        None,
+                    )
+                    .await;
             }
             return;
         }
@@ -1495,6 +1754,190 @@ async fn handle_message(app: &App, msg: Message) {
             let txt = premium::build_b2premium_dashboard(app.cfg.is_bot2, &app.store);
             let eff = if app.cfg.is_bot2 && is_private { Some(EFFECT_PARTY) } else { None };
             let _ = app.tg.send_html_full(chat_id, &txt, Some(msg.message_id), None, eff, true).await;
+            return;
+        }
+        "/bot2" if is_bot_admin => {
+            match args.trim().to_ascii_lowercase().as_str() {
+                "on" | "start" => {
+                    app.store.set_cfg("bot2_autostart", "on");
+                    let _ = app.tg.send_html(chat_id, "🟢 اجرای خودکار ربات دوم فعال شد.", Some(msg.message_id), None).await;
+                }
+                "off" | "stop" => {
+                    app.store.set_cfg("bot2_autostart", "off");
+                    let _ = app.tg.send_html(chat_id, "⏸ اجرای خودکار ربات دوم متوقف شد.", Some(msg.message_id), None).await;
+                }
+                "restart" => {
+                    app.store.set_cfg("bot2_autostart", "off");
+                    app.store.set_cfg("bot2_autostart", "on");
+                    let _ = app.tg.send_html(chat_id, "🔄 درخواست راه‌اندازی مجدد ربات دوم ثبت شد.", Some(msg.message_id), None).await;
+                }
+                _ => {
+                    let st = app.store.get_cfg("bot2_autostart", "off");
+                    let _ = app.tg.send_html(chat_id, &format!("🤖 وضعیت ربات دوم: <b>{}</b>\nدستورات: <code>/bot2 status|on|off|restart</code>", html_escape(&st)), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/sysinfo" if is_bot_admin => {
+            let txt = admin::build_sysinfo_text(&app.cfg, &app.store);
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/ping" => {
+            let _ = app.tg.send_html(chat_id, "🏓 Pong! (Rust v10.0.0)", Some(msg.message_id), None).await;
+            return;
+        }
+        "/id" | "/info" | "/whois" => {
+            let target = msg.reply_to_message.as_ref().and_then(|r| r.from.as_ref()).unwrap_or_else(|| msg.from.as_ref().unwrap());
+            let title = if !is_private {
+                app.store.get_group_title(chat_id, target.id).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let txt = format!(
+                "🪪 <b>شناسه کاربر</b>\n• ID: <code>{}</code>\n• نام: <b>{}</b>\n• یوزرنیم: @{}\n• چت: <code>{}</code>{}",
+                target.id,
+                html_escape(&target.first_name),
+                html_escape(target.username.as_deref().unwrap_or("-")),
+                chat_id,
+                if title.is_empty() { String::new() } else { format!("\n• لقب: <b>{}</b>", html_escape(&title)) }
+            );
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/dbs" if is_bot_admin => {
+            let txt = app.cloud.cluster_status_text().await;
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/sync" | "/syncdb" if is_bot_admin => {
+            let (u, c) = app.cloud.sync_local_to_neon(&app.store).await;
+            let _ = app.tg.send_html(chat_id, &format!("✅ همگام‌سازی انجام شد: {} کاربر | {} کلید تنظیمات.", u, c), Some(msg.message_id), None).await;
+            return;
+        }
+        "/syncd1" if is_bot_admin => {
+            let txt = match app.cloud.d1bk_backup(&app.store).await {
+                Ok(n) => format!("☁️ بکاپ D1 انجام شد ({} ردیف).", n),
+                Err(e) => format!("⚠️ خطا: <code>{}</code>", html_escape(&security::scrub_secrets_text(&e.to_string()))),
+            };
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/getfile" if uid == app.cfg.owner_id && !args.is_empty() => {
+            match security::resolve_safe_server_path(args.trim(), std::slice::from_ref(&app.cfg.server_storage_dir)) {
+                Ok(p) if p.is_file() => {
+                    let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("file.bin");
+                    let _ = app.tg.send_file(chat_id, "sendDocument", "document", &p, fname, "", Some(msg.message_id), None).await;
+                }
+                _ => {
+                    let _ = app.tg.send_html(chat_id, "⚠️ فایل مجاز یا موجود نیست.", Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/cat" if uid == app.cfg.owner_id && !args.is_empty() => {
+            match security::resolve_safe_server_path(args.trim(), std::slice::from_ref(&app.cfg.server_storage_dir)) {
+                Ok(p) if p.is_file() => {
+                    let raw = std::fs::read_to_string(&p).unwrap_or_default();
+                    let safe: String = security::scrub_secrets_text(&raw).chars().take(3400).collect();
+                    let _ = app.tg.send_html(chat_id, &format!("<pre>{}</pre>", html_escape(&safe)), Some(msg.message_id), None).await;
+                }
+                _ => {
+                    let _ = app.tg.send_html(chat_id, "⚠️ فایل مجاز یا موجود نیست.", Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/bugs" | "/coreopts" | "/corereport" if is_bot_admin => {
+            let txt = ai::core_health_report_text(&app.store);
+            let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            return;
+        }
+        "/setvip" if is_bot_admin => {
+            if let Ok(tuid) = args.trim().parse::<i64>() {
+                app.store.set_vip_override(tuid, true, -1, -1);
+                let _ = app.tg.send_html(chat_id, &format!("⭐️ کاربر <code>{}</code> ویژه (VIP) شد.", tuid), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/delvip" if is_bot_admin => {
+            if let Ok(tuid) = args.trim().parse::<i64>() {
+                app.store.set_vip_override(tuid, false, -1, -1);
+                let _ = app.tg.send_html(chat_id, &format!("✅ وضعیت VIP کاربر <code>{}</code> برداشته شد.", tuid), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/resetquota" if is_bot_admin => {
+            if let Ok(tuid) = args.trim().parse::<i64>() {
+                app.store.reset_user_daily_quota(tuid);
+                let _ = app.tg.send_html(chat_id, &format!("🔄 سهمیه روزانه کاربر <code>{}</code> صفر شد.", tuid), Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/addscore" | "/remscore" if is_bot_admin => {
+            let mut sp = args.split_whitespace();
+            if let (Some(u_s), Some(d_s)) = (sp.next(), sp.next()) {
+                if let (Ok(tuid), Ok(delta)) = (u_s.parse::<i64>(), d_s.parse::<i64>()) {
+                    let signed = if cmd == "/remscore" { -delta.abs() } else { delta };
+                    let ns = app.store.add_score(tuid, signed);
+                    let _ = app.tg.send_html(chat_id, &format!("✅ امتیاز جدید کاربر <code>{}</code>: <b>{}</b>", tuid, ns), Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/broadcast" | "/broadcast_groups" if is_bot_admin && !args.is_empty() => {
+            let groups_only = cmd == "/broadcast_groups";
+            let (ok, fail) = admin::broadcast_to_users(&app.tg, &app.store, &args, groups_only).await;
+            let _ = app.tg.send_html(chat_id, &format!("📣 ارسال همگانی پایان یافت: ✅ {} | ⚠️ {}", ok, fail), Some(msg.message_id), None).await;
+            return;
+        }
+        "/reply" if is_bot_admin => {
+            if let Some((u_s, txt)) = args.split_once(' ') {
+                if let Ok(tuid) = u_s.trim().parse::<i64>() {
+                    let _ = app.tg.send_html(tuid, &html_escape(txt.trim()), None, None).await;
+                    let _ = app.tg.send_html(chat_id, "✅ پیام ارسال شد.", Some(msg.message_id), None).await;
+                }
+            }
+            return;
+        }
+        "/user" if is_bot_admin => {
+            let q = args.trim();
+            if let Some(tuid) = q.parse::<i64>().ok().or_else(|| app.store.lookup_uid_by_username(q)) {
+                let txt = match app.store.get_user(tuid) {
+                    Some(u) => format!("👤 <code>{}</code> @{}\nامتیاز: <b>{}</b> | VIP: <b>{}</b> | مسدود: <b>{}</b>", u.id, html_escape(&u.username), u.score, if app.store.is_vip(u.id) { "بله" } else { "خیر" }, if app.store.is_banned(u.id, app.cfg.owner_id) { "بله" } else { "خیر" }),
+                    None => "کاربر یافت نشد.".to_string(),
+                };
+                let _ = app.tg.send_html(chat_id, &txt, Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/resetuser" if is_bot_admin => {
+            if let Ok(tuid) = args.trim().parse::<i64>() {
+                let ok = app.store.reset_user_data(tuid, app.cfg.owner_id);
+                let _ = app.tg.send_html(chat_id, if ok { "✅ اطلاعات کاربر ریست شد." } else { "⛔ غیرمجاز." }, Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/purgeuser" if is_bot_admin => {
+            if let Ok(tuid) = args.trim().parse::<i64>() {
+                let ok = app.store.ban_and_purge_user(tuid, app.cfg.owner_id);
+                let _ = app.tg.send_html(chat_id, if ok { "🚫 کاربر مسدود و پاکسازی شد." } else { "⛔ غیرمجاز." }, Some(msg.message_id), None).await;
+            }
+            return;
+        }
+        "/setglobal" if is_bot_admin && !args.is_empty() => {
+            app.store.set_cfg("ai_global_rules", args.trim());
+            let _ = app.tg.send_html(chat_id, "✅ قانون سراسری هوش مصنوعی ذخیره شد.", Some(msg.message_id), None).await;
+            return;
+        }
+        "/clearglobal" if is_bot_admin => {
+            app.store.clear_cfg_with_sentinel("ai_global_rules");
+            let _ = app.tg.send_html(chat_id, "🗑 قانون سراسری هوش مصنوعی پاک شد.", Some(msg.message_id), None).await;
+            return;
+        }
+        "/viewglobal" if is_bot_admin => {
+            let r = app.store.get_cfg("ai_global_rules", "(تنظیم نشده)");
+            let _ = app.tg.send_html(chat_id, &format!("📜 <b>قانون سراسری AI:</b>\n{}", html_escape(&r)), Some(msg.message_id), None).await;
             return;
         }
         "/pemoji" if is_bot_admin => {
@@ -1603,7 +2046,27 @@ async fn handle_message(app: &App, msg: Message) {
             let _ = app.tg.send_html(app.cfg.owner_id, &format!("📩 <b>نظر جدید</b> از <code>{}</code>:\n{}", uid, html_escape(&args)), None, None).await;
             return;
         }
-        _ => {}
+        _ => {
+            if cmd.starts_with('/')
+                && router_cmd::handle_extended_command(
+                    &app.tg,
+                    &app.cfg,
+                    &app.store,
+                    &app.cloud,
+                    &app.games,
+                    &msg,
+                    &cmd,
+                    &args,
+                    uid,
+                    chat_id,
+                    uname,
+                    is_bot_admin,
+                )
+                .await
+            {
+                return;
+            }
+        }
     }
 
     // 6. «قیمت <ارز>» / Persian market shortcuts
@@ -1635,23 +2098,19 @@ async fn handle_message(app: &App, msg: Message) {
         }
     }
 
-    // 8. Group addressing rule: reply only on mention / reply / ربات / بات
-    let is_reply_to_bot = msg
-        .reply_to_message
-        .as_ref()
-        .and_then(|r| r.from.as_ref())
-        .is_some_and(|u| u.id == app.cfg.bot_id);
-    if !is_private && !text_addresses_bot(&body, &app.cfg.bot_username, app.cfg.is_bot2, is_reply_to_bot) {
+    // 8. Group addressing rule (Req A): reply/record ONLY when explicitly addressed to this bot
+    if !is_private && !is_message_addressed_to_bot(&msg, &app.cfg.bot_username, app.cfg.bot_id) {
         return;
     }
     if body.is_empty() {
         return;
     }
 
-    // 9. Multi-tier Agent Core v4.3 live reply (Hardened 4-tier failover, Google Decisions API, Bot 2 Premium & Iranian emojis, 33+ tools, self-forging)
+    // 9. Multi-tier Agent Core v4.3 live reply (strictly isolated memory + ephemeral single-reply ctx + 9Router skills + media-only agy/muse tools)
     let is_grp_adm = if is_private { false } else { app.tg.is_admin(chat_id, uid).await };
     let scope = if is_private { "pv" } else { "group" };
-    match ai::core_run_agent_live(
+    let reply_ctx = extract_ephemeral_reply_context(&msg);
+    match ai::core_run_agent_live_with_reply(
         &app.tg.http,
         &app.cfg,
         &app.store,
@@ -1664,6 +2123,7 @@ async fn handle_message(app: &App, msg: Message) {
         !is_private,
         is_bot_admin,
         is_grp_adm,
+        reply_ctx.as_deref(),
     )
     .await
     {

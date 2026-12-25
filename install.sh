@@ -83,24 +83,39 @@ systemctl restart amir-tools.service
 
 echo "✅ Python Bot Core is now ONLINE and polling Telegram!"
 
-# 5. Compile Native Rust Agent Engine (amir-rust-agent)
-echo "🦀 [5/5] Compiling Native Rust Agent Engine (amir-rust-agent)..."
-if ! command -v cargo >/dev/null 2>&1; then
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-fi
-export PATH="$HOME/.cargo/bin:$PATH"
-
-if [ -d "$INSTALL_DIR/rust_agent" ]; then
-    cd "$INSTALL_DIR/rust_agent"
-    cargo build --release
-    cp -f "$INSTALL_DIR/rust_agent/target/release/amir-rust-agent" "$INSTALL_DIR/amir-rust-agent"
-    cp -f "$INSTALL_DIR/rust_agent/target/release/amir-rust-agent" "/usr/local/bin/amir-rust-agent"
-    chmod +x "$INSTALL_DIR/amir-rust-agent" "/usr/local/bin/amir-rust-agent"
-    echo "🦀 Native Rust Agent Binary compiled and activated at $INSTALL_DIR/amir-rust-agent!"
+# 5. Install Static Rust Accelerator Binary (v10.0.0-hybrid, with automatic fallback)
+echo "🦀 [5/5] Installing Static Rust Accelerator (amir-tools-bot-linux-x86_64-musl)..."
+REL_BASE="https://github.com/Amirjam000/amir-tools-runner/releases/download/v10.0.0-hybrid"
+BIN_ASSET="amir-tools-bot-linux-x86_64-musl"
+TMP_DL="/tmp/$BIN_ASSET"
+if curl -fsSL --max-time 60 "$REL_BASE/$BIN_ASSET" -o "$TMP_DL" && curl -fsSL --max-time 20 "$REL_BASE/SHA256SUMS.txt" -o "/tmp/SHA256SUMS.txt"; then
+    EXPECTED_SUM="$(grep "$BIN_ASSET" /tmp/SHA256SUMS.txt | awk '{print $1}' | head -n1)"
+    ACTUAL_SUM="$(sha256sum "$TMP_DL" | awk '{print $1}')"
+    if [ -n "$EXPECTED_SUM" ] && [ "$EXPECTED_SUM" = "$ACTUAL_SUM" ]; then
+        chmod +x "$TMP_DL"
+        mv -f "$TMP_DL" "$INSTALL_DIR/amir-tools-bot"
+        cp -f "$INSTALL_DIR/amir-tools-bot" "/usr/local/bin/amir-tools-bot"
+        echo "🦀 Static Rust Accelerator verified & installed at $INSTALL_DIR/amir-tools-bot!"
+    else
+        echo "⚠️ SHA-256 mismatch for $BIN_ASSET; falling back to local build/Python."
+        rm -f "$TMP_DL"
+    fi
+    rm -f /tmp/SHA256SUMS.txt
+elif [ -d "$INSTALL_DIR/rust_agent" ]; then
+    echo "ℹ️ Release download unavailable; keeping legacy rust_agent fallback."
+    if ! command -v cargo >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y || true
+    fi
+    export PATH="$HOME/.cargo/bin:$PATH"
+    if command -v cargo >/dev/null 2>&1; then
+        cd "$INSTALL_DIR/rust_agent"
+        cargo build --release || true
+        cp -f "$INSTALL_DIR/rust_agent/target/release/amir-rust-agent" "$INSTALL_DIR/amir-rust-agent" 2>/dev/null || true
+    fi
 fi
 
 echo "============================================================"
-echo "✅ INSTALLATION COMPLETE! Hybrid Python + Rust Agent is ACTIVE!"
+echo "✅ INSTALLATION COMPLETE! Hybrid Python + Rust Accelerator is ACTIVE!"
 echo "📊 Check status: systemctl status amir-tools --no-pager"
 echo "📜 Live logs:    journalctl -u amir-tools -f"
 echo "============================================================"

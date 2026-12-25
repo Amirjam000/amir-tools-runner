@@ -81,7 +81,18 @@ pub struct Message {
     pub voice: Option<FileMeta>,
     pub sticker: Option<FileMeta>,
     pub animation: Option<FileMeta>,
+    pub video_note: Option<FileMeta>,
     pub photo: Option<Vec<PhotoSize>>,
+    pub contact: Option<Value>,
+    pub location: Option<Value>,
+    pub venue: Option<Value>,
+    pub dice: Option<Value>,
+    pub game: Option<Value>,
+    pub story: Option<Value>,
+    pub via_bot: Option<User>,
+    pub entities: Option<Vec<Value>>,
+    pub caption_entities: Option<Vec<Value>>,
+    pub has_media_spoiler: Option<bool>,
     pub forward_origin: Option<Value>,
     pub forward_from: Option<User>,
     pub forward_from_chat: Option<Chat>,
@@ -99,6 +110,7 @@ impl Message {
     pub fn has_media(&self) -> bool {
         self.photo.is_some()
             || self.video.is_some()
+            || self.video_note.is_some()
             || self.document.is_some()
             || self.audio.is_some()
             || self.voice.is_some()
@@ -112,7 +124,18 @@ pub struct CallbackQuery {
     pub id: String,
     pub from: User,
     pub message: Option<Message>,
+    pub inline_message_id: Option<String>,
     pub data: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ChosenInlineResult {
+    pub result_id: String,
+    pub from: User,
+    #[serde(default)]
+    pub inline_message_id: Option<String>,
+    #[serde(default)]
+    pub query: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -143,8 +166,17 @@ pub struct Update {
     pub update_id: i64,
     pub message: Option<Message>,
     pub edited_message: Option<Message>,
+    pub channel_post: Option<Message>,
+    pub edited_channel_post: Option<Message>,
     pub callback_query: Option<CallbackQuery>,
     pub inline_query: Option<InlineQuery>,
+    pub chosen_inline_result: Option<ChosenInlineResult>,
+    pub my_chat_member: Option<Value>,
+    pub chat_join_request: Option<Value>,
+    pub poll: Option<Value>,
+    pub poll_answer: Option<Value>,
+    pub widget_query: Option<Value>,
+    pub shared_widget_query: Option<Value>,
     pub stopped_message_generation: Option<StoppedMessageGeneration>,
     pub guest_message: Option<GuestMessage>,
 }
@@ -339,17 +371,69 @@ impl TgClient {
 
     pub async fn call(&self, method: &str, body: &Value) -> Result<Value> {
         let url = format!("{}/{}", self.base, method);
-        let resp = self.http.post(&url).json(body).send().await?;
-        let val: Value = resp.json().await.context("invalid Telegram JSON")?;
-        if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Ok(val.get("result").cloned().unwrap_or(Value::Null))
-        } else {
-            let desc = val
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Telegram API error");
-            anyhow::bail!("{}", scrub_secrets_text(desc))
+        let backoffs_ms = [300u64, 900, 2000];
+        let mut last_err = anyhow::anyhow!("Telegram API error");
+
+        for attempt in 0..=backoffs_ms.len() {
+            let send_res = self.http.post(&url).json(body).send().await;
+            match send_res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text_res = resp.text().await;
+                    let raw = match text_res {
+                        Ok(t) => t,
+                        Err(e) => {
+                            last_err = anyhow::anyhow!("{}", scrub_secrets_text(&e.to_string()));
+                            if attempt < backoffs_ms.len() {
+                                tokio::time::sleep(Duration::from_millis(backoffs_ms[attempt])).await;
+                                continue;
+                            }
+                            return Err(last_err);
+                        }
+                    };
+                    if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                        if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                        }
+                        let err_code = val.get("error_code").and_then(|v| v.as_u64()).unwrap_or(status.as_u16() as u64);
+                        let desc = val
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Telegram API error");
+                        if err_code == 429 && attempt < backoffs_ms.len() {
+                            let ra = val
+                                .get("parameters")
+                                .and_then(|p| p.get("retry_after"))
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(1.0)
+                                .clamp(0.1, 10.0);
+                            tokio::time::sleep(Duration::from_secs_f64(ra)).await;
+                            continue;
+                        }
+                        if (status.is_server_error() || err_code >= 500) && attempt < backoffs_ms.len() {
+                            tokio::time::sleep(Duration::from_millis(backoffs_ms[attempt])).await;
+                            continue;
+                        }
+                        anyhow::bail!("{}", scrub_secrets_text(desc));
+                    } else if (status.is_server_error() || status.as_u16() == 429)
+                        && attempt < backoffs_ms.len()
+                    {
+                        tokio::time::sleep(Duration::from_millis(backoffs_ms[attempt])).await;
+                        continue;
+                    } else {
+                        anyhow::bail!("invalid Telegram JSON (HTTP {})", status);
+                    }
+                }
+                Err(e) => {
+                    last_err = anyhow::anyhow!("{}", scrub_secrets_text(&e.to_string()));
+                    if attempt < backoffs_ms.len() {
+                        tokio::time::sleep(Duration::from_millis(backoffs_ms[attempt])).await;
+                        continue;
+                    }
+                }
+            }
         }
+        Err(last_err)
     }
 
     pub async fn get_me(&self) -> Result<User> {
@@ -362,27 +446,22 @@ impl TgClient {
     }
 
     pub async fn get_updates(&self, offset: i64, timeout: u32) -> Result<Vec<Update>> {
-        let allowed: &[&str] = if self.is_bot2 {
-            &[
-                "message",
-                "edited_message",
-                "callback_query",
-                "inline_query",
-                "poll",
-                "poll_answer",
-                "stopped_message_generation",
-                "guest_message",
-            ]
-        } else {
-            &[
-                "message",
-                "edited_message",
-                "callback_query",
-                "inline_query",
-                "poll",
-                "poll_answer",
-            ]
-        };
+        // Both Bot 1 and Bot 2 subscribe to full Bot API 9.x/10.x update types.
+        let allowed: &[&str] = &[
+            "message",
+            "edited_message",
+            "channel_post",
+            "edited_channel_post",
+            "callback_query",
+            "inline_query",
+            "chosen_inline_result",
+            "my_chat_member",
+            "chat_join_request",
+            "poll",
+            "poll_answer",
+            "stopped_message_generation",
+            "guest_message",
+        ];
         let body = json!({
             "offset": offset,
             "timeout": timeout,
@@ -616,29 +695,56 @@ impl TgClient {
         } else {
             html_escape(&clean)
         };
+        self.answer_guest_query_rich(guest_query_id, &safe_html, None).await
+    }
+
+    /// Rich Guest Mode reply accepting pre-sanitized Telegram HTML and optional inline keyboard (`copy_text`, URL).
+    pub async fn answer_guest_query_rich(
+        &self,
+        guest_query_id: &str,
+        safe_html_in: &str,
+        kb: Option<Keyboard>,
+    ) -> Result<()> {
+        let safe_html = {
+            let s = truncate_str(&scrub_secrets_text(safe_html_in.trim()), 3800);
+            if s.is_empty() { "🤖".to_string() } else { s }
+        };
         let pe_on = self.is_bot2 && crate::premium::pe_is_active();
         let dec = if pe_on {
             crate::premium::pe_decorate_html(&safe_html)
         } else {
             safe_html.clone()
         };
-        let used_pe = pe_on && dec != safe_html;
+        let (dec_kb, kb_changed) = match kb.as_ref() {
+            Some(k) if pe_on => {
+                let dk = crate::premium::pe_decorate_kb(k);
+                let diff = kb_has_diff(k, &dk);
+                (Some(dk), diff)
+            }
+            Some(k) => (Some(k.clone()), false),
+            None => (None, false),
+        };
+        let used_pe = pe_on && (dec != safe_html || kb_changed);
         let qid_tok = uuid::Uuid::new_v4().simple().to_string();
-        let make_body = |msg_html: &str| {
+        let make_body = |msg_html: &str, markup: Option<&Keyboard>| {
+            let mut result = json!({
+                "type": "article",
+                "id": &qid_tok[..16],
+                "title": "Amir Tools AI",
+                "input_message_content": {
+                    "message_text": msg_html,
+                    "parse_mode": "HTML"
+                }
+            });
+            if let Some(m) = markup {
+                result["reply_markup"] = json!({ "inline_keyboard": m });
+            }
             json!({
                 "guest_query_id": guest_query_id,
-                "result": {
-                    "type": "article",
-                    "id": &qid_tok[..16],
-                    "title": "Amir Tools AI",
-                    "input_message_content": {
-                        "message_text": msg_html,
-                        "parse_mode": "HTML"
-                    }
-                }
+                "result": result
             })
         };
-        match self.call("answerGuestQuery", &make_body(&dec)).await {
+        match self.call("answerGuestQuery", &make_body(&dec, dec_kb.as_ref())).await {
             Ok(_) => {
                 if used_pe {
                     crate::premium::pe_record_send(true);
@@ -647,7 +753,7 @@ impl TgClient {
             }
             Err(e) if used_pe => {
                 crate::premium::pe_record_send(false);
-                self.call("answerGuestQuery", &make_body(&safe_html))
+                self.call("answerGuestQuery", &make_body(&safe_html, kb.as_ref()))
                     .await
                     .map(|_| ())
                     .or(Err(e))
@@ -907,6 +1013,66 @@ impl TgClient {
         }
     }
 
+    /// Edit a live inline message (`inline_message_id`) with Bot 2 Iranian Premium Emojis & safe fallback.
+    pub async fn edit_inline_html(&self, inline_message_id: &str, text: &str, kb: Option<Keyboard>) -> Result<()> {
+        let scrubbed = truncate_str(&scrub_secrets_text(text), 4000);
+        let pe_on = self.is_bot2 && crate::premium::pe_is_active();
+        let dec_text = if pe_on {
+            crate::premium::pe_decorate_html(&scrubbed)
+        } else {
+            scrubbed.clone()
+        };
+        let (dec_kb, kb_changed) = match kb.as_ref() {
+            Some(k) if pe_on => {
+                let dk = crate::premium::pe_decorate_kb(k);
+                let diff = kb_has_diff(k, &dk);
+                (Some(dk), diff)
+            }
+            Some(k) => (Some(k.clone()), false),
+            None => (None, false),
+        };
+        let used_pe = pe_on && (dec_text != scrubbed || kb_changed);
+        let mut body = json!({
+            "inline_message_id": inline_message_id,
+            "text": dec_text,
+            "parse_mode": "HTML",
+            "link_preview_options": { "is_disabled": true }
+        });
+        if let Some(ref k) = dec_kb {
+            body["reply_markup"] = json!({ "inline_keyboard": k });
+        }
+        match self.call("editMessageText", &body).await {
+            Ok(_) => {
+                if used_pe {
+                    crate::premium::pe_record_send(true);
+                }
+                Ok(())
+            }
+            Err(e) if e.to_string().to_lowercase().contains("message is not modified") => Ok(()),
+            Err(e) => {
+                if used_pe {
+                    crate::premium::pe_record_send(false);
+                }
+                let mut fb = json!({
+                    "inline_message_id": inline_message_id,
+                    "text": strip_html_tags(&scrubbed),
+                    "link_preview_options": { "is_disabled": true }
+                });
+                if let Some(ref k) = kb {
+                    let sk = strip_kb_styles(k);
+                    if !sk.is_empty() {
+                        fb["reply_markup"] = json!({ "inline_keyboard": sk });
+                    }
+                }
+                match self.call("editMessageText", &fb).await {
+                    Ok(_) => Ok(()),
+                    Err(e2) if e2.to_string().to_lowercase().contains("message is not modified") => Ok(()),
+                    Err(_) => Err(e),
+                }
+            }
+        }
+    }
+
     pub async fn delete(&self, chat_id: i64, message_id: i64) {
         let _ = self
             .call("deleteMessage", &json!({ "chat_id": chat_id, "message_id": message_id }))
@@ -934,6 +1100,7 @@ impl TgClient {
             .await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_file(
         &self,
         chat_id: i64,
@@ -1059,6 +1226,7 @@ impl TgClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_media_bytes(
         &self,
         method: &str,
@@ -1261,6 +1429,464 @@ impl TgClient {
         self.call("pinChatMessage", &json!({ "chat_id": chat_id, "message_id": message_id })).await?;
         Ok(())
     }
+
+    /// Bot API 10.4 `sendWidget` with safe HTML fallback when unsupported.
+    pub async fn send_widget(
+        &self,
+        chat_id: i64,
+        title: &str,
+        html_doc: &str,
+        reply_to: Option<i64>,
+    ) -> Result<Value> {
+        let safe_title = truncate_str(&scrub_secrets_text(title.trim()), 120);
+        let mut body = json!({
+            "chat_id": chat_id,
+            "widget": {
+                "title": safe_title,
+                "html": scrub_secrets_text(html_doc),
+            }
+        });
+        if let Some(mid) = reply_to {
+            body["reply_parameters"] = json!({
+                "message_id": mid,
+                "allow_sending_without_reply": true
+            });
+        }
+        if let Some(tid) = self.private_thread_id(chat_id) {
+            body["message_thread_id"] = json!(tid);
+        }
+        match self.call("sendWidget", &body).await {
+            Ok(v) => Ok(v),
+            Err(_) => {
+                let msg = self
+                    .send_html(
+                        chat_id,
+                        &format!("🧩 <b>{}</b>\n<i>(نمایشگر ویجت در این کلاینت پشتیبانی نشد.)</i>", html_escape(&safe_title)),
+                        reply_to,
+                        None,
+                    )
+                    .await?;
+                Ok(serde_json::to_value(msg).unwrap_or(Value::Null))
+            }
+        }
+    }
+
+    /// Best-effort Bot API check/toggle to confirm group privacy mode is disabled.
+    pub async fn ensure_group_privacy_off(&self) -> bool {
+        if let Ok(me) = self.call("getMe", &json!({})).await {
+            let can_read = me
+                .get("can_read_all_group_messages")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if can_read {
+                return true;
+            }
+        }
+        self.call("setMySettings", &json!({ "can_read_all_group_messages": true }))
+            .await
+            .is_ok()
+    }
+}
+
+/// Keeps Telegram chat action indicator alive every 4s until dropped.
+pub struct ChatActionPulse {
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl ChatActionPulse {
+    pub fn start(tg: TgClient, chat_id: i64, action: impl Into<String>) -> Self {
+        let act = action.into();
+        let handle = tokio::spawn(async move {
+            loop {
+                tg.send_action(chat_id, &act).await;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+        });
+        Self { handle }
+    }
+}
+
+impl Drop for ChatActionPulse {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+/// Arranges a flat list of inline buttons into balanced rows of at most `max_per_row`.
+pub fn tidy_inline_rows(btns: Vec<InlineBtn>, max_per_row: usize) -> Keyboard {
+    let cap = max_per_row.max(1);
+    let mut rows: Keyboard = Vec::new();
+    let mut cur: Vec<InlineBtn> = Vec::new();
+    for b in btns {
+        cur.push(b);
+        if cur.len() >= cap {
+            rows.push(cur);
+            cur = Vec::new();
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    rows
+}
+
+/// Builds a compact inline keyboard of external source/reference links for AI responses.
+pub fn ai_link_buttons_kb(links: &[(String, String)]) -> Keyboard {
+    let btns: Vec<InlineBtn> = links
+        .iter()
+        .filter(|(_, u)| {
+            let lu = u.trim().to_ascii_lowercase();
+            lu.starts_with("https://") || lu.starts_with("http://")
+        })
+        .take(6)
+        .map(|(label, url)| InlineBtn::url(truncate_str(label.trim(), 28), url.trim()))
+        .collect();
+    tidy_inline_rows(btns, 2)
+}
+
+/// Converts Telegram HTML into a Bot API rich-message payload object.
+pub fn tg_html_to_rich(html: &str) -> Value {
+    let clean = scrub_secrets_text(html);
+    let mut obj = json!({
+        "html": clean,
+        "blocks": clean
+            .split("\n\n")
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| json!({ "type": "paragraph", "html": p }))
+            .collect::<Vec<_>>()
+    });
+    if text_is_rtl(&clean) {
+        obj["is_rtl"] = json!(true);
+    }
+    obj
+}
+
+/// Formats a Unix timestamp as a Telegram Bot API `<tg-time>` entity HTML tag.
+pub fn tg_time_html(unix_ts: i64, fmt: &str) -> String {
+    let clean_fmt = if fmt.trim().is_empty() { "dt" } else { fmt.trim() };
+    format!(
+        "<tg-time unix=\"{}\" format=\"{}\">{}</tg-time>",
+        unix_ts,
+        html_escape(clean_fmt),
+        unix_ts
+    )
+}
+
+/// Computes `link_preview_options` automatically disabling previews when text has no URLs.
+pub fn auto_link_preview_options(text: &str) -> Value {
+    let low = text.to_ascii_lowercase();
+    let has_url = low.contains("http://") || low.contains("https://") || low.contains("t.me/");
+    if has_url {
+        json!({ "is_disabled": false, "prefer_small_media": true })
+    } else {
+        json!({ "is_disabled": true })
+    }
+}
+
+fn html_tag_name(open_tag: &str) -> Option<String> {
+    let inner = open_tag
+        .strip_prefix('<')?
+        .strip_suffix('>')?
+        .trim_start();
+    if inner.starts_with('/') || inner.starts_with('!') {
+        return None;
+    }
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_ascii_lowercase())
+    }
+}
+
+fn html_close_tag_name(close_tag: &str) -> Option<String> {
+    let inner = close_tag
+        .strip_prefix("</")?
+        .strip_suffix('>')?
+        .trim();
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_ascii_lowercase())
+    }
+}
+
+fn is_supported_tg_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "b" | "strong"
+            | "i"
+            | "em"
+            | "u"
+            | "ins"
+            | "s"
+            | "strike"
+            | "del"
+            | "code"
+            | "pre"
+            | "a"
+            | "blockquote"
+            | "tg-spoiler"
+            | "tg-emoji"
+            | "tg-time"
+    )
+}
+
+fn closing_overhead_utf16(stack: &[(String, String)]) -> usize {
+    stack
+        .iter()
+        .rev()
+        .map(|(name, _)| format!("</{}>", name).encode_utf16().count())
+        .sum()
+}
+
+/// Splits Telegram HTML into chunks bounded by `max_utf16` UTF-16 code units,
+/// balancing nested HTML tags across chunk boundaries and never splitting inside
+/// tags, HTML entities, or surrogate-pair characters.
+pub fn tg_html_split(html: &str, max_utf16: usize) -> Vec<String> {
+    let limit = max_utf16.max(32);
+    if html.encode_utf16().count() <= limit {
+        return vec![html.to_string()];
+    }
+
+    // Tokenize into Tag / Entity / Char units so none are ever torn in half.
+    #[derive(Clone)]
+    enum Tok {
+        Tag(String),
+        Entity(String),
+        Ch(char),
+    }
+
+    let mut toks = Vec::new();
+    let mut chars = html.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut buf = String::from('<');
+            let mut closed = false;
+            for nc in chars.by_ref() {
+                buf.push(nc);
+                if nc == '>' {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed && (html_tag_name(&buf).is_some() || html_close_tag_name(&buf).is_some()) {
+                toks.push(Tok::Tag(buf));
+            } else {
+                for ch in buf.chars() {
+                    toks.push(Tok::Ch(ch));
+                }
+            }
+        } else if c == '&' {
+            let mut buf = String::from('&');
+            let mut closed = false;
+            let mut count = 0usize;
+            while let Some(&nc) = chars.peek() {
+                if count > 12 || nc == ' ' || nc == '\n' || nc == '<' {
+                    break;
+                }
+                buf.push(chars.next().unwrap());
+                count += 1;
+                if nc == ';' {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed {
+                toks.push(Tok::Entity(buf));
+            } else {
+                for ch in buf.chars() {
+                    toks.push(Tok::Ch(ch));
+                }
+            }
+        } else {
+            toks.push(Tok::Ch(c));
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut stack: Vec<(String, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_u16 = 0usize;
+
+    let flush = |out: &mut Vec<String>, cur: &mut String, cur_u16: &mut usize, stack: &[(String, String)]| {
+        if cur.is_empty() {
+            return;
+        }
+        for (name, _) in stack.iter().rev() {
+            cur.push_str(&format!("</{}>", name));
+        }
+        out.push(std::mem::take(cur));
+        for (_, open_tag) in stack.iter() {
+            cur.push_str(open_tag);
+        }
+        *cur_u16 = cur.encode_utf16().count();
+    };
+
+    for tok in toks {
+        match tok {
+            Tok::Tag(t) => {
+                if let Some(open_name) = html_tag_name(&t) {
+                    if is_supported_tg_tag(&open_name) {
+                        let t_u16 = t.encode_utf16().count();
+                        let close_u16 = format!("</{}>", open_name).encode_utf16().count();
+                        let oh = closing_overhead_utf16(&stack);
+                        if cur_u16 + t_u16 + close_u16 + oh > limit && !cur.is_empty() {
+                            flush(&mut out, &mut cur, &mut cur_u16, &stack);
+                        }
+                        cur.push_str(&t);
+                        cur_u16 += t_u16;
+                        stack.push((open_name, t));
+                        continue;
+                    }
+                } else if let Some(close_name) = html_close_tag_name(&t) {
+                    if is_supported_tg_tag(&close_name) {
+                        let t_u16 = t.encode_utf16().count();
+                        cur.push_str(&t);
+                        cur_u16 += t_u16;
+                        if let Some(pos) = stack.iter().rposition(|(n, _)| n == &close_name) {
+                            stack.remove(pos);
+                        }
+                        continue;
+                    }
+                }
+                let t_u16 = t.encode_utf16().count();
+                let oh = closing_overhead_utf16(&stack);
+                if cur_u16 + t_u16 + oh > limit && !cur.is_empty() {
+                    flush(&mut out, &mut cur, &mut cur_u16, &stack);
+                }
+                cur.push_str(&t);
+                cur_u16 += t_u16;
+            }
+            Tok::Entity(e) => {
+                let e_u16 = e.encode_utf16().count();
+                let oh = closing_overhead_utf16(&stack);
+                if cur_u16 + e_u16 + oh > limit && !cur.is_empty() {
+                    flush(&mut out, &mut cur, &mut cur_u16, &stack);
+                }
+                cur.push_str(&e);
+                cur_u16 += e_u16;
+            }
+            Tok::Ch(ch) => {
+                let c_u16 = ch.len_utf16();
+                let oh = closing_overhead_utf16(&stack);
+                if cur_u16 + c_u16 + oh > limit && !cur.is_empty() {
+                    // Prefer breaking at the last newline or space if one exists reasonably late.
+                    let reopen_len: usize = stack.iter().map(|(_, o)| o.len()).sum();
+                    let body_slice = &cur[reopen_len.min(cur.len())..];
+                    let split_at = body_slice
+                        .rfind('\n')
+                        .or_else(|| body_slice.rfind(' '))
+                        .filter(|&p| p > body_slice.len() / 2);
+                    if let Some(rel) = split_at {
+                        let abs = reopen_len + rel;
+                        let tail = cur[abs + 1..].to_string();
+                        cur.truncate(abs + 1);
+                        for (name, _) in stack.iter().rev() {
+                            cur.push_str(&format!("</{}>", name));
+                        }
+                        out.push(std::mem::take(&mut cur));
+                        for (_, open_tag) in stack.iter() {
+                            cur.push_str(open_tag);
+                        }
+                        cur.push_str(&tail);
+                        cur_u16 = cur.encode_utf16().count();
+                    } else {
+                        flush(&mut out, &mut cur, &mut cur_u16, &stack);
+                    }
+                }
+                cur.push(ch);
+                cur_u16 += c_u16;
+            }
+        }
+    }
+
+    if !cur.is_empty() {
+        for (name, _) in stack.iter().rev() {
+            cur.push_str(&format!("</{}>", name));
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// Strict addressing gate for Req A: returns `true` ONLY when `msg` is addressed
+/// directly to this bot instance (private chat, reply to bot, `/cmd` for this bot,
+/// `@bot_username` mention, or Persian/English bot wake-word prefix).
+pub fn is_message_addressed_to_bot(msg: &Message, bot_username: &str, bot_id: i64) -> bool {
+    if msg.chat.id > 0 {
+        return true;
+    }
+    let norm_uname = bot_username.trim().trim_start_matches('@').to_ascii_lowercase();
+
+    // 1. Reply directly to a message from this bot
+    if let Some(ref rep) = msg.reply_to_message {
+        if let Some(ref from) = rep.from {
+            if bot_id > 0 && from.id == bot_id {
+                return true;
+            }
+            if !norm_uname.is_empty()
+                && from
+                    .username
+                    .as_deref()
+                    .is_some_and(|u| u.trim().trim_start_matches('@').eq_ignore_ascii_case(&norm_uname))
+            {
+                return true;
+            }
+        }
+    }
+
+    let raw = msg.body().trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let low = raw.to_lowercase();
+
+    // 2. Slash command routing: `/cmd` or `/cmd@this_bot` -> true, `/cmd@other_bot` -> false
+    if let Some(rest) = low.strip_prefix('/') {
+        let first_tok = rest.split_whitespace().next().unwrap_or("");
+        if let Some((cmd, target)) = first_tok.split_once('@') {
+            if !cmd.is_empty() && !target.is_empty() {
+                return !norm_uname.is_empty() && target == norm_uname;
+            }
+        }
+        if first_tok.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return true;
+        }
+    }
+
+    // 3. Explicit `@bot_username` mention anywhere with proper boundary
+    if !norm_uname.is_empty() {
+        let needle = format!("@{}", norm_uname);
+        let mut start = 0usize;
+        while let Some(pos) = low[start..].find(&needle) {
+            let abs = start + pos;
+            let after = abs + needle.len();
+            let boundary_ok = low[after..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if boundary_ok {
+                return true;
+            }
+            start = after;
+        }
+    }
+
+    // 4. Persian / English bot wake-word prefix (rejects substrings like "باتری")
+    static CALL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = CALL_RE.get_or_init(|| {
+        Regex::new(r"^(?:ربات|بات|bot|ai|ask|/ai|/ask|هوش\s*مصنوعی)(?:$|[\s:،,!؟?.])").unwrap()
+    });
+    re.is_match(&low)
 }
 
 pub fn text_addresses_bot(text: &str, bot_uname: &str, is_bot2: bool, is_reply_to_bot: bool) -> bool {
@@ -1376,5 +2002,125 @@ mod tests {
     fn test_cb_64_byte_ceiling() {
         let b = InlineBtn::cb("x", "a".repeat(90));
         assert!(b.callback_data.unwrap().len() <= 64);
+    }
+
+    #[test]
+    fn test_tg_html_split_utf16_and_balanced_tags() {
+        // 1. Surrogate-pair emojis count as 2 UTF-16 code units each
+        let emoji_html = format!("<b>{}</b>", "🚀".repeat(25));
+        let chunks = tg_html_split(&emoji_html, 40);
+        assert!(chunks.len() >= 2);
+        for ch in &chunks {
+            assert!(ch.encode_utf16().count() <= 40, "chunk exceeded 40 utf16: {}", ch);
+            assert!(ch.starts_with("<b>") && ch.ends_with("</b>"), "unbalanced tag: {}", ch);
+        }
+
+        // 2. Nested <a href="..."><b>...</b></a> closes in reverse and reopens preserving href
+        let nested = format!("<a href=\"https://example.com\"><b>{}</b></a>", "سلام دنیا ".repeat(15));
+        let nchunks = tg_html_split(&nested, 80);
+        assert!(nchunks.len() >= 2);
+        for ch in &nchunks {
+            assert!(ch.encode_utf16().count() <= 80, "nested chunk exceeded 80 utf16");
+            assert!(ch.contains("<a href=\"https://example.com\">"), "lost href");
+            assert!(ch.contains("<b>"), "lost <b>");
+            assert!(ch.ends_with("</b></a>"), "wrong close order: {}", ch);
+        }
+
+        // 3. No torn tags or HTML entities
+        let ent = format!("<i>{}</i>", "A &amp; B ".repeat(20));
+        let echunks = tg_html_split(&ent, 48);
+        for ch in &echunks {
+            assert!(!ch.ends_with("&am") && !ch.ends_with("&a"));
+            let opens = ch.matches('<').count();
+            let closes = ch.matches('>').count();
+            assert_eq!(opens, closes);
+        }
+    }
+
+    #[test]
+    fn test_is_message_addressed_to_bot_strict_rules() {
+        let mk_msg = |chat_id: i64, text: &str, reply_uid: Option<i64>, reply_uname: Option<&str>| Message {
+            chat: Chat { id: chat_id, ..Default::default() },
+            text: Some(text.to_string()),
+            reply_to_message: reply_uid.map(|uid| Box::new(Message {
+                from: Some(User { id: uid, username: reply_uname.map(|s| s.to_string()), ..Default::default() }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+
+        // Private chat always addressed
+        assert!(is_message_addressed_to_bot(&mk_msg(123, "سلام", None, None), "Game_iran_amir_bot", 8496115477));
+        // Unrelated group chatter -> false
+        assert!(!is_message_addressed_to_bot(&mk_msg(-1001, "امروز هوا عالیه", None, None), "Game_iran_amir_bot", 8496115477));
+        // Word starting with "بات" like "باتری" -> false
+        assert!(!is_message_addressed_to_bot(&mk_msg(-1001, "باتری گوشیم تموم شد", None, None), "Game_iran_amir_bot", 8496115477));
+        // Mention of OTHER bot -> false
+        assert!(!is_message_addressed_to_bot(&mk_msg(-1001, "@Amirtools_app سلام", None, None), "Game_iran_amir_bot", 8496115477));
+        // Mention of THIS bot -> true
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "بچه ها @game_iran_amir_bot کمک", None, None), "Game_iran_amir_bot", 8496115477));
+        // Slash command routing
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "/help", None, None), "Game_iran_amir_bot", 8496115477));
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "/help@Game_iran_amir_bot", None, None), "Game_iran_amir_bot", 8496115477));
+        assert!(!is_message_addressed_to_bot(&mk_msg(-1001, "/help@OtherBot", None, None), "Game_iran_amir_bot", 8496115477));
+        // Reply routing
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "ممنون", Some(8496115477), None), "Game_iran_amir_bot", 8496115477));
+        assert!(!is_message_addressed_to_bot(&mk_msg(-1001, "ممنون", Some(999999), Some("human")), "Game_iran_amir_bot", 8496115477));
+        // Wake words
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "ربات ساعت چنده؟", None, None), "Game_iran_amir_bot", 8496115477));
+        assert!(is_message_addressed_to_bot(&mk_msg(-1001, "هوش مصنوعی: خلاصه کن", None, None), "Game_iran_amir_bot", 8496115477));
+    }
+
+    #[test]
+    fn test_ui_and_rich_helpers() {
+        let rows = tidy_inline_rows(vec![InlineBtn::cb("1", "1"), InlineBtn::cb("2", "2"), InlineBtn::cb("3", "3")], 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 2);
+        assert_eq!(rows[1].len(), 1);
+        assert_eq!(auto_link_preview_options("سلام بدون لینک")["is_disabled"], json!(true));
+        assert_eq!(auto_link_preview_options("ببین https://example.com")["is_disabled"], json!(false));
+        let rich = tg_html_to_rich("سلام\n\nدوم");
+        assert_eq!(rich["is_rtl"], json!(true));
+        assert_eq!(rich["blocks"].as_array().unwrap().len(), 2);
+        assert!(tg_time_html(1700000000, "dt").contains("tg-time unix=\"1700000000\""));
+    }
+
+    #[tokio::test]
+    async fn test_call_retries_on_429_and_500() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let hc = hits_c.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let n = hc.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = match n {
+                        0 => ("429 Too Many Requests", r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":0.1}}"#),
+                        1 => ("500 Internal Server Error", r#"{"ok":false,"error_code":500,"description":"Temp failure"}"#),
+                        _ => ("200 OK", r#"{"ok":true,"result":{"id":123,"is_bot":true,"first_name":"T"}}"#),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status, body.len(), body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let tg = TgClient::new(&format!("http://{}", addr), "123:TESTTOKEN").unwrap();
+        let me = tg.get_me().await.unwrap();
+        assert_eq!(me.id, 123);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
     }
 }
