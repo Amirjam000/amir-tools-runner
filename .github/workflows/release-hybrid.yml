@@ -1,0 +1,56 @@
+name: Release Static Musl Hybrid Accelerator
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to"
+        required: true
+        default: "v10.0.0-hybrid"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Setup Rust stable with musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Build static x86_64-unknown-linux-musl binary
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: Stage binary, verify static linkage, and generate SHA256SUMS.txt
+        run: |
+          cp target/x86_64-unknown-linux-musl/release/amir_tools_bot amir-tools-bot-linux-x86_64-musl
+          file amir-tools-bot-linux-x86_64-musl
+          ldd amir-tools-bot-linux-x86_64-musl 2>&1 || true
+          sha256sum amir-tools-bot-linux-x86_64-musl > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Amir Tools $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" amir-tools-bot-linux-x86_64-musl SHA256SUMS.txt --clobber
